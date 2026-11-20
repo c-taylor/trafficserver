@@ -24,10 +24,14 @@
 #pragma once
 
 #include <openssl/bio.h>
+#include <openssl/ssl.h>
 #include <sys/socket.h>
 
 // Return a BIO_METHOD for a socket BIO that implements TCP Fast Open.
 const BIO_METHOD *BIO_s_fastopen();
+
+// New BIO_s_fastopen() BIO on fd for ssl; Clears SSL_OP_ENABLE_KTLS on ssl: This BIO's reads and writes ignore kTLS record types.
+BIO *BIO_fastopen_new_for_ssl(SSL *ssl, int fd);
 
 // Set destination address for a BIO for a fastopen TCP socket where the local host is the client.
 void BIO_fastopen_set_dest_addr(BIO *bio, const sockaddr *dest_addr);
