@@ -36,6 +36,7 @@
 #if __has_include(<openssl/opensslconf.h>)
 #include <openssl/opensslconf.h>
 #endif
+#include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <memory>
 #include <optional>
@@ -152,6 +153,16 @@ std::string get_sni_addr(SSL *ssl);
 // Helper functions to retrieve server verify policy and properties from a SSL object
 // Used as part of the lookup key into the origin server session cache
 std::string get_verify_str(SSL *ssl);
+
+// SSL_get_error() reports any queued error as SSL_ERROR_SSL; BoringSSL and AWS-LC clear on entry to SSL I/O, OpenSSL does not.
+// Call only before SSL_read(), SSL_peek(), SSL_write(), SSL_do_handshake(), SSL_shutdown(), SSL_key_update() or OpenSSL-only I/O.
+inline void
+clear_error_queue_before_ssl_io()
+{
+#if !defined(OPENSSL_IS_BORINGSSL) && !defined(OPENSSL_IS_AWSLC)
+  ERR_clear_error();
+#endif
+}
 
 namespace ssl
 {
