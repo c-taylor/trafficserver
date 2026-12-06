@@ -23,13 +23,22 @@
 
 #include "BoringSSL.h"
 
+#if TS_HAS_ATS_KTLS
+#include "../P_SSLConfig.h"
+#include "tscore/Diags.h"
+#endif
+
+#include <openssl/bio.h>
 #include <openssl/digest.h>
 #include <openssl/err.h>
 #include <openssl/hkdf.h>
 #include <openssl/mem.h>
 
+#include <cinttypes>
 #include <cstring>
 #include <limits>
+
+using ts::Metrics;
 
 namespace ktls
 {
@@ -126,4 +135,205 @@ prepare_tx(SSL *ssl, PreparedTx &out)
   OPENSSL_cleanse(iv, sizeof(iv));
   return ok ? Prepare::OK : refuse(out);
 }
+
+namespace
+{
+  int
+  sink_write(BIO *bio, const char *, int len)
+  {
+    *static_cast<uint64_t *>(BIO_get_data(bio)) += len;
+    return len;
+  }
+
+  int
+  sink_read(BIO *, char *, int)
+  {
+    return -1;
+  }
+
+  long
+  sink_ctrl(BIO *, int cmd, long, void *)
+  {
+    return cmd == BIO_CTRL_FLUSH ? 1 : 0;
+  }
+
+  int
+  sink_create(BIO *bio)
+  {
+    BIO_set_init(bio, 1);
+    return 1;
+  }
+
+  const BIO_METHOD *
+  sink_method()
+  {
+    static BIO_METHOD *method = [] {
+      BIO_METHOD *m = BIO_meth_new(BIO_get_new_index() | BIO_TYPE_SOURCE_SINK, "ktls_sink");
+      BIO_meth_set_write(m, sink_write);
+      BIO_meth_set_read(m, sink_read);
+      BIO_meth_set_ctrl(m, sink_ctrl);
+      BIO_meth_set_create(m, sink_create);
+      return m;
+    }();
+    return method;
+  }
+} // namespace
+
+BIO *
+new_sink_bio(uint64_t *seen)
+{
+  BIO *bio = BIO_new(sink_method());
+  if (bio != nullptr) {
+    BIO_set_data(bio, seen);
+  }
+  return bio;
+}
+
+namespace
+{
+  void
+  msg_cb(int write_p, int /* version ATS_UNUSED */, int content_type, const void *buf, size_t len, SSL * /* ssl ATS_UNUSED */,
+         void *arg)
+  {
+    note_message(*static_cast<ConnState *>(arg), write_p, content_type, {static_cast<const uint8_t *>(buf), len});
+  }
+} // namespace
+
+void
+commit_tx(SSL *ssl, BIO *sink, ConnState &st)
+{
+  SSL_set0_wbio(ssl, sink);
+  SSL_set_quiet_shutdown(ssl, 1);
+  SSL_set_msg_callback(ssl, &msg_cb);
+  SSL_set_msg_callback_arg(ssl, &st);
+  st.state = ConnState::State::TX;
+}
+
+void
+note_message(ConnState &st, int write_p, int content_type, std::span<const uint8_t> msg)
+{
+  if (content_type != SSL3_RT_HANDSHAKE && content_type != SSL3_RT_ALERT) {
+    return;
+  }
+  if (write_p) {
+    // Any post-switch BoringSSL write (KeyUpdate response, alert) means close without sending.
+    st.explained = true;
+    return;
+  }
+  // KeyUpdate: a 4-byte handshake header, then request_update (RFC 8446 section 4.6.3).
+  if (content_type == SSL3_RT_HANDSHAKE && msg.size() >= 5 && msg[0] == SSL3_MT_KEY_UPDATE) {
+    Metrics::Counter::increment(stats.peer_key_update);
+    if (msg[4] == SSL_KEY_UPDATE_REQUESTED) {
+      Metrics::Counter::increment(stats.peer_key_update_requested);
+    }
+  }
+}
+
+#if TS_HAS_ATS_KTLS
+namespace
+{
+  DbgCtl dbg_ctl_ssl{"ssl"};
+} // namespace
+
+Switched
+try_enable_tx(SSL *ssl, int fd, const SwitchInput &in, ConnState &st)
+{
+  // Decided per connection at the handshake's end; a deferred switch is dropped once kTLS is disabled.
+  if (SSLConfigParams::ktls_mode.load(std::memory_order_relaxed) != Mode::ATS || ssl == nullptr) {
+    st.state = ConnState::State::OFF;
+    return {};
+  }
+  Eligibility e;
+  e.inbound    = in.inbound;
+  e.tunnel     = in.tunnel;
+  e.version    = SSL_version(ssl);
+  e.in_init    = SSL_in_init(ssl);
+  e.early_data = SSL_early_data_accepted(ssl);
+  if (const SSL_CIPHER *suite = SSL_get_current_cipher(ssl); suite != nullptr) {
+    e.cipher = cipher_from_protocol_id(SSL_CIPHER_get_protocol_id(suite));
+  }
+  e.allowed    = SSLConfigParams::ktls_ciphers;
+  e.max_record = SSLConfigParams::ssl_maxrecord;
+  e.redo_write = in.redo_write;
+
+  auto fallback = [&st](Fallback f) -> Switched {
+    count_fallback(f);
+    st.state = ConnState::State::OFF;
+    Dbg(dbg_ctl_ssl, "kTLS TX fallback %d", static_cast<int>(f));
+    return {};
+  };
+  if (Fallback f = check_eligibility(e, caps()); f != Fallback::NONE) {
+    return fallback(f);
+  }
+
+  // Allocated before the commit point, so everything after it is infallible.
+  BIO *sink = new_sink_bio(&st.sink_seen);
+  ink_release_assert(sink != nullptr);
+
+  // Test faults: 3 and 4 fake a blocked flush (always, first attempt only); 1, 5 and 6 fake TCP_ULP errors; 2 fakes a TLS_TX error.
+  const int  fault = SSLConfigParams::ktls_test_fault;
+  PreparedTx tx;
+  Prepare    p = fault == 3 || (fault == 4 && st.flush_attempts == 0) ? Prepare::WANT_WRITE : prepare_tx(ssl, tx);
+  if (p != Prepare::OK) {
+    BIO_free(sink);
+    if (p == Prepare::WANT_WRITE && ++st.flush_attempts < MAX_FLUSH_ATTEMPTS) {
+      Metrics::Counter::increment(stats.switch_deferred);
+      st.state = ConnState::State::PENDING_FLUSH;
+      return {};
+    }
+    return fallback(Fallback::FLUSH);
+  }
+
+  int err = fault == 1 ? EEXIST : fault == 5 ? ENOENT : fault == 6 ? ENOTCONN : enable_ulp(fd);
+  if (err != 0) {
+    BIO_free(sink);
+    Fallback f = classify_ulp_errno(err);
+    if (f == Fallback::ULP_UNAVAILABLE) {
+      disable_ulp();
+    }
+    return fallback(f);
+  }
+  // A failed TLS_TX leaves the ULP with plain TCP operations, so BoringSSL carries on unchanged.
+  err = fault == 2 ? EINVAL : set_tx(fd, tx.ci, tx.ci_len);
+  if (err != 0) {
+    BIO_free(sink);
+    return fallback(Fallback::TX_ERROR);
+  }
+
+  // Committed: BoringSSL must never write to the socket again.
+  commit_tx(ssl, sink, st);
+  Metrics::Counter::increment(stats.tx_switched);
+  Metrics::Counter::increment(tx.cipher == Cipher::AES_128_GCM ? stats.tx_switched_aes128 :
+                              tx.cipher == Cipher::AES_256_GCM ? stats.tx_switched_aes256 :
+                                                                 stats.tx_switched_chacha);
+  Metrics::Gauge::increment(stats.tx_active);
+  Dbg(dbg_ctl_ssl, "kTLS TX on fd=%d seq=%" PRIu64, fd, tx.seq);
+  Switched s;
+  s.on = true;
+  return s;
+}
+
+void
+send_close_notify(int fd, ConnState &st)
+{
+  if (st.must_close || st.notify_sent || st.notify_pending) {
+    return;
+  }
+  if (unsent_bytes(fd) > 0) {
+    Metrics::Counter::increment(stats.close_with_queue);
+  }
+  switch (send_close_notify_record(fd)) {
+  case Control::OK:
+    st.notify_sent = true;
+    Metrics::Counter::increment(stats.close_notify_sent);
+    break;
+  case Control::WOULD_BLOCK:
+    st.notify_pending = true;
+    Metrics::Counter::increment(stats.close_notify_eagain);
+    break;
+  case Control::ERROR:
+    break;
+  }
+}
+#endif
 } // namespace ktls

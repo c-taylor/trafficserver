@@ -71,6 +71,12 @@ Configuration
   unchanged, but a value outside the range is no longer accepted.
 * :file:`ip_allow.yaml` ships default outbound rules denying ``CONNECT`` tunnels
   to unspecified, loopback, private, link-local and IPv4-mapped IPv6 destinations.
+* :ts:cv:`proxy.config.ssl.ktls.enabled` now moves the transmit side of
+  inbound TLS 1.3 connections to the kernel after the handshake on BoringSSL
+  builds for Linux, and is reloadable. Added
+  :ts:cv:`proxy.config.ssl.ktls.ciphers` to choose the cipher suites that move,
+  and, in Debug builds, :ts:cv:`proxy.config.ssl.ktls.test_fault`. The CMake
+  option ``ENABLE_ATS_KTLS`` (default ``ON``) builds it.
 * :file:`ip_allow.yaml` denies inbound ``CONNECT`` from every client address
   except ``127.0.0.1`` and ``::1`` by default. See
   :ref:`allowing CONNECT from client networks <ip-allow-forward-proxy-connect>`.
@@ -95,6 +101,10 @@ Metrics
 * Added :ts:stat:`proxy.process.net.inactivity_cop_fired`.
 * Added :ts:stat:`proxy.process.net.inactivity_cop_pass_time_us`.
 * Added :ts:stat:`proxy.process.net.inactivity_cop_pass_max_us`.
+* Added the ``proxy.process.ssl.ktls`` metrics for kernel TLS under BoringSSL:
+  switches per cipher, live connections, fallbacks by reason, peer KeyUpdates,
+  forced closes, close_notify, and the ``cap`` gauges of the kernel's probed
+  capabilities. See :ref:`admin-stats-ssl-ktls`.
 
 Performance
 -----------
