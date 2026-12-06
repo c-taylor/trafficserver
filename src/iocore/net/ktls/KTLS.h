@@ -27,6 +27,7 @@
 #include "tscore/ink_config.h"
 #include "iocore/net/ConnectionTracker.h"
 #include "Kernel.h"
+#include "Send.h"
 
 #include <cstdint>
 #include <memory>
@@ -46,6 +47,15 @@ struct ConnState {
   uint8_t  flush_attempts = 0;
   uint64_t sink_seen      = 0; ///< Bytes BoringSSL wrote to the sink.
 };
+
+/// Whether a close must push the open record, which close() would free: only where the kernel closes records on a zero-length
+/// cmsg (@a cmsg_flush), as only there can a pass leave one open; not after a forced close, nor once close_notify, which pushes it
+/// first, went out or is left to the close drainer.
+constexpr bool
+close_flushes_record(const ConnState &st, bool open_record, bool cmsg_flush)
+{
+  return open_record && cmsg_flush && !st.must_close && !st.notify_sent && !st.notify_pending;
+}
 
 /// Whether the kTLS write path must refuse application data: after a forced close, and once close_notify went out or is queued.
 constexpr bool
@@ -81,7 +91,8 @@ struct SwitchInput {
 
 /// What try_enable_tx() did.
 struct Switched {
-  bool on = false; ///< TX is in the kernel.
+  bool on         = false; ///< TX is in the kernel.
+  bool cmsg_flush = false; ///< Caps::cmsg_flush, cached for the net VC's sends.
 };
 
 #if TS_HAS_ATS_KTLS
@@ -92,9 +103,10 @@ Switched try_enable_tx(SSL *ssl, int fd, const SwitchInput &in, ConnState &st);
 /// Best-effort close_notify as a kernel control record: never after a forced close, nor once it went out or would block.
 void send_close_notify(int fd, ConnState &st);
 
-/// Hand @a fd, with its place in the connection counts, to this thread's close drainer if the kernel may still hold records
-/// close() would free, or close_notify is pending; returns whether the drainer took them.
-bool drain_and_close(int fd, ConnState &st, HeldCounts counts);
+/// Push the open record if close_flushes_record(), then hand @a fd, with its place in the connection counts, to this thread's close
+/// drainer if the kernel may still hold records close() would free, or close_notify is pending; returns whether the drainer took
+/// them.
+bool drain_and_close(int fd, ConnState &st, HeldCounts counts, bool open_record, bool cmsg_flush);
 #else
 inline Switched
 try_enable_tx(SSL *, int, const SwitchInput &, ConnState &)
@@ -114,7 +126,7 @@ send_close_notify(int, ConnState &)
 }
 
 inline bool
-drain_and_close(int, ConnState &, HeldCounts)
+drain_and_close(int, ConnState &, HeldCounts, bool, bool)
 {
   return false;
 }

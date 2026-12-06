@@ -5452,6 +5452,19 @@ SSL Termination
    ``TLS_CHACHA20_POLY1305_SHA256`` is also accepted. Unknown names are ignored
    with a warning.
 
+.. ts:cv:: CONFIG proxy.config.ssl.ktls.cork INT 1
+   :reloadable:
+
+   With BoringSSL kernel TLS, ``1`` writes every record of a write pass except
+   the last with ``MSG_MORE``, so that TCP coalesces them into full segments,
+   and closes the last record when the pass pushes. While HTTP/2 has more data
+   ready for a stream, the last record stays open too, where the kernel can
+   close a record with an empty message
+   (``proxy.process.ssl.ktls.cap.cmsg_flush``); it is closed and pushed when
+   HTTP/2 stops having more ready, or at close. ``0`` sends every write without
+   ``MSG_MORE``. A change reloads the SSL configuration and applies to
+   connections that switch to kernel TLS afterwards.
+
 .. ts:cv:: CONFIG proxy.config.ssl.ktls.test_fault INT 0
 
    For tests only, and only in Debug builds: make the switch to kernel TLS fail
@@ -5509,9 +5522,10 @@ SSL Termination
    :ts:cv:`proxy.config.ssl.ktls.enabled` is set with OpenSSL, whose
    kernel TLS writes through the library's own socket BIO, and on Unix domain
    sockets. Under BoringSSL it applies to connections that stay on BoringSSL,
-   and stops applying when a connection moves to kernel TLS. Linux only:
-   elsewhere |TS| warns and ignores it. With OpenSSL, the connections it corks
-   do not take the kernel TLS that an OpenSSL system configuration
+   and stops applying when a connection moves to kernel TLS, where
+   :ts:cv:`proxy.config.ssl.ktls.cork` governs instead. Linux only: elsewhere
+   |TS| warns and ignores it. With OpenSSL, the connections it corks do not
+   take the kernel TLS that an OpenSSL system configuration
    (``Options = KTLS``) would otherwise enable.
 
    While HTTP/2 has more data ready for a stream, the last record of a pass is

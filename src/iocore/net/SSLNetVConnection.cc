@@ -979,10 +979,12 @@ SSLNetVConnection::_ktls_try_enable_tx()
   in.tunnel = in.tunnel || this->_qmux_connection != nullptr;
 #endif
   in.redo_write = this->redoWriteSize;
-  if (ktls::try_enable_tx(this->ssl, this->get_socket(), in, this->_ktls).on) {
+  if (const ktls::Switched s = ktls::try_enable_tx(this->ssl, this->get_socket(), in, this->_ktls); s.on) {
     // The corking BIO is gone with BoringSSL's wbio.
     this->_tcp_more_enabled = false;
     this->_tcp_more         = false;
+    this->_ktls_cmsg_flush  = s.cmsg_flush;
+    this->_ktls_cork        = SSLConfigParams::ktls_cork.load(std::memory_order_relaxed);
   }
 }
 
@@ -1024,7 +1026,7 @@ SSLNetVConnection::_cork_mode()
   }
   // Plaintext MSG_MORE would leave kTLS records open with nothing to close them.
   if (this->_ktls.state == ktls::ConnState::State::TX) {
-    return CorkMode::NONE;
+    return this->_ktls_cork ? CorkMode::KTLS : CorkMode::NONE;
   }
   return this->_tcp_more_enabled ? CorkMode::PLAIN : CorkMode::NONE;
 }
@@ -1212,6 +1214,7 @@ SSLNetVConnection::clear()
     Metrics::Gauge::decrement(ktls::stats.tx_active);
   }
   _ktls           = {};
+  _ktls_cork      = false;
   hookOpRequested = SslVConnOp::SSL_HOOK_OP_DEFAULT;
 
   free_handshake_buffers();
@@ -1224,8 +1227,12 @@ SSLNetVConnection::free_thread(EThread *t)
 
   // close socket fd
   if (con.sock.is_ok()) {
+    if (this->_ktls.state == ktls::ConnState::State::TX) {
+      Dbg(dbg_ctl_ssl, "kTLS close fd=%d: %" PRId64 " plaintext bytes sent", con.sock.get_fd(), this->sslTotalBytesSent);
+    }
     if (this->_ktls.state == ktls::ConnState::State::TX &&
-        ktls::drain_and_close(con.sock.get_fd(), this->_ktls, ktls::HeldCounts{_inbound_tracking(), is_client_exempt()})) {
+        ktls::drain_and_close(con.sock.get_fd(), this->_ktls, ktls::HeldCounts{_inbound_tracking(), is_client_exempt()},
+                              this->_write_corked_tail || this->_ktls_open > 0, this->_ktls_cmsg_flush)) {
       // The close drainer owns the socket now, and gives back its place in the connection counts when it closes it.
       _forget_inbound_tracking();
       con.sock = UnixSocket{NO_FD};

@@ -94,15 +94,17 @@ def switched_by_cipher(ats: ATS) -> int:
 
 
 @pytest.mark.parametrize("protocol", ("--http1.1", "--http2"))
-def test_ktls_switch(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, protocol: str) -> None:
+@pytest.mark.parametrize("cork", (0, 1))
+def test_ktls_switch(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, protocol: str, cork: int) -> None:
     """Bodies arrive intact and every connection switched, by ATS's count.
 
     :param ats_factory: Proxy factory.
     :param services: Origin factory.
     :param curl: Transport-aware client.
     :param protocol: curl protocol flag.
+    :param cork: proxy.config.ssl.ktls.cork.
     """
-    ats = start_ktls_ats(ats_factory, services, {})
+    ats = start_ktls_ats(ats_factory, services, {"proxy.config.ssl.ktls.cork": cork})
     connections = fetch_all(ats, curl, f"--tlsv1.3 {protocol}")
     assert metric(ats, "tx_switched") == connections
     assert switched_by_cipher(ats) == connections
@@ -353,10 +355,12 @@ def test_ktls_recycled_vc(ats_factory: ATSFactory, services: ServiceFactory, cur
     switched = fetch_all(ats, curl, "--tlsv1.3 --http2") + fetch_all(ats, curl, "--tlsv1.3 --http1.1")
     close_notify = metric(ats, "close_notify_sent")
     deferred = metric(ats, "close_drain_deferred")
+    flushes = metric(ats, "record_flush")
     userspace = fetch_all(ats, curl, "--tls-max 1.2 --http2") + fetch_all(ats, curl, "--tls-max 1.2 --http1.1")
     # A recycled VC keeps no kTLS state: userspace connections send no kernel close_notify, nor reach the close drainer.
     assert metric(ats, "close_notify_sent") == close_notify, close_counters(ats)
     assert metric(ats, "close_drain_deferred") == deferred, close_counters(ats)
+    assert metric(ats, "record_flush") == flushes, close_counters(ats)
     switched += fetch_all(ats, curl, "--tlsv1.3 --http2")
     assert metric(ats, "tx_switched") == switched
     assert metric(ats, "fallback_version") == userspace

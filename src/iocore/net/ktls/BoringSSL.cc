@@ -309,7 +309,8 @@ try_enable_tx(SSL *ssl, int fd, const SwitchInput &in, ConnState &st)
   Metrics::Gauge::increment(stats.tx_active);
   Dbg(dbg_ctl_ssl, "kTLS TX on fd=%d seq=%" PRIu64, fd, tx.seq);
   Switched s;
-  s.on = true;
+  s.on         = true;
+  s.cmsg_flush = caps().cmsg_flush;
   return s;
 }
 
