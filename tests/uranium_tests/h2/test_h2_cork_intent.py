@@ -16,7 +16,8 @@
 """HTTP/2 write intent with MSG_MORE: hand-offs with more to come cork the tail; running dry, flow control and resets push it.
 
 Debug lines are the oracle: net_write_more logs "intent event=<flush event> more=<0|1>" for each change of a session's write
-intent, and the net VC logs how it pushes a held tail when the intent turns to push.
+intent, and the net VC logs how it pushes a held tail when the intent turns to push. Debug builds also log "unsent tail" for a
+tail that no ACK will send.
 """
 
 import re
@@ -59,6 +60,9 @@ INTENT = re.compile(r"intent event=(\w+) more=([01]) session=(\d+)")
 TAIL_PUSH = "push corked tail with TCP_CORK"
 QUEUED_PUSH = "push left to queued pass"
 PUSH_FAILED = "push corked tail failed"
+# Debug builds log this for a sub-MSS remainder that TCP still holds, with none in flight, 50 ms after a pass or push without
+# write intent: a tail no ACK will send.
+UNSENT_TAIL = "unsent tail"
 
 
 def msg_more_records(transport: str, msg_more: int) -> dict[str, object]:
@@ -162,6 +166,11 @@ def assert_no_failed_push(ats: ATS) -> None:
     assert not debug_lines(ats, PUSH_FAILED), debug_lines(ats, PUSH_FAILED)
 
 
+def assert_no_unsent_tail(ats: ATS) -> None:
+    """Debug builds log a tail TCP still holds; release builds log nothing, and there STALL_MS alone catches a held tail."""
+    assert not debug_lines(ats, UNSENT_TAIL), debug_lines(ats, UNSENT_TAIL)
+
+
 @pytest.mark.parametrize(
     "transport, priority, hold, msg_more",
     [
@@ -207,6 +216,7 @@ def test_h2_cork_intent(
     else:
         assert not pushes, pushes
     assert_no_failed_push(ats)
+    assert_no_unsent_tail(ats)
 
 
 @pytest.mark.parametrize("transport", TRANSPORTS)
@@ -238,6 +248,7 @@ def test_h2_cork_intent_no_window(ats_factory: ATSFactory, services: ServiceFact
     assert changes.count(("NO_WINDOW", 0)) >= exhaustions, changes
     assert len(debug_lines(ats, f"{TAIL_PUSH}|{QUEUED_PUSH}")) >= exhaustions
     assert_no_failed_push(ats)
+    assert_no_unsent_tail(ats)
 
 
 @pytest.mark.parametrize("priority", (0, 1))
@@ -356,3 +367,4 @@ def test_h2_cork_intent_trickle_beside_bulk(ats_factory: ATSFactory, services: S
     assert report["bulk_end_after_headers_ms"] > arrivals[-1], report
     assert any(more for _, more in intents(ats)), "the bulk never handed off with more to come"
     assert_no_failed_push(ats)
+    assert_no_unsent_tail(ats)
