@@ -162,9 +162,12 @@ bool write_ready(int fd);
 /// TLS_TX from @a ci; returns 0 or errno. The commit point: afterwards the kernel encrypts every write.
 int set_tx(int fd, const CryptoInfo &ci, size_t ci_len);
 
+/// Close the open record with a zero-length type-23 cmsg; returns 0 or errno. EAGAIN means it is closed and queued.
+int flush_record(int fd);
+
 enum class Control { OK, WOULD_BLOCK, ERROR };
 
-/// Send @a body as one record of @a type.
+/// Send @a body as one record of @a type: first flush the open record, so EL9 cannot send the control record as data.
 Control send_control(int fd, uint8_t type, std::span<const uint8_t> body);
 
 /// send_control() with a close_notify alert.
@@ -263,6 +266,8 @@ struct Stats {
   ts::Metrics::Counter::AtomicType *close_notify_sent           = nullptr;
   ts::Metrics::Counter::AtomicType *close_notify_eagain         = nullptr;
   ts::Metrics::Counter::AtomicType *close_with_queue            = nullptr;
+  ts::Metrics::Counter::AtomicType *record_flush                = nullptr;
+  ts::Metrics::Counter::AtomicType *cork_tail_push              = nullptr;
   ts::Metrics::Counter::AtomicType *close_drain_deferred        = nullptr;
   ts::Metrics::Counter::AtomicType *close_drain_timeout_unsent  = nullptr;
   ts::Metrics::Counter::AtomicType *close_drain_timeout_unacked = nullptr;

@@ -304,8 +304,8 @@ protected:
 
   // Send a partial segment a MSG_MORE write left queued.
   void _push_corked_tail();
-  // How writes cork: with MSG_MORE (plaintext sendmsg() or the TLS corking BIO), or not at all.
-  enum class CorkMode : uint8_t { NONE, PLAIN };
+  // How writes cork: with MSG_MORE (plaintext sendmsg() or the TLS corking BIO), with record-aware MSG_MORE on kTLS, or not at all.
+  enum class CorkMode : uint8_t { NONE, PLAIN, KTLS };
   virtual CorkMode _cork_mode();
   // Latch proxy.config.net.write_msg_more as the connection starts, so a reload never changes a live connection.
   void _latch_write_msg_more();
@@ -328,6 +328,10 @@ protected:
   bool _write_more = false;
   // The last successful send used MSG_MORE.
   bool _write_corked_tail = false;
+  // Under CorkMode::KTLS: estimated bytes in the kernel's open TLS record.
+  uint32_t _ktls_open = 0;
+  // Under CorkMode::KTLS: the kernel closes an open record on a zero-length cmsg (ktls::Caps::cmsg_flush), cached at the switch.
+  bool _ktls_cmsg_flush = false;
 #ifdef DEBUG
   // A tail left unsent after a pass or push without write intent.
   UnsentTailCheck _unsent_tail_check;

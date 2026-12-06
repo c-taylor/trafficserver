@@ -25,6 +25,7 @@
 #include "P_NetAccept.h"
 #include "P_UnixNet.h"
 #include "P_UnixNetVConnection.h"
+#include "ktls/Send.h"
 #include "iocore/net/ConnectionTracker.h"
 #include "iocore/net/NetHandler.h"
 #include "ts/ats_probe.h"
@@ -742,6 +743,7 @@ UnixNetVConnection::net_write_io(NetHandler *nh)
 
     // A pass that empties the buffer without write intent ends with a send that pushes.
     ink_assert(this->_write_more || buf.reader()->is_read_avail_more_than(0) || !this->_write_corked_tail);
+    ink_assert(this->_write_more || buf.reader()->is_read_avail_more_than(0) || this->_ktls_open == 0);
 #ifdef DEBUG
     if (!this->_write_more && !buf.reader()->is_read_avail_more_than(0)) {
       this->_unsent_tail_check.check(this, "pass");
@@ -819,17 +821,22 @@ UnixNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &bu
   int64_t         r            = 0;
   int64_t         try_to_write = 0;
   IOBufferReader *tmp_reader   = buf.reader()->clone();
-#if defined(MSG_MORE) && defined(TCP_CORK)
-  const bool corks = this->_cork_mode() == CorkMode::PLAIN;
-#endif
+  const CorkMode  mode         = this->_cork_mode();
 
   do {
     IOVec    tiovec[NET_MAX_IOV];
     unsigned niov = 0;
     try_to_write  = 0;
 
+    // kTLS records close at the end of a sendmsg() without MSG_MORE: up to the pass's last record boundary with MSG_MORE, then the
+    // final record without, so only it pushes; under write intent, with cmsg flush, all with MSG_MORE.
+    ktls::SendPlan plan{towrite - total_written, false};
+    if (mode == CorkMode::KTLS) {
+      plan = ktls::plan_send(this->_ktls_open, towrite - total_written, this->_write_more && this->_ktls_cmsg_flush);
+    }
+
     while (niov < NET_MAX_IOV) {
-      int64_t wavail = towrite - total_written - try_to_write;
+      int64_t wavail = plan.len - try_to_write;
       int64_t len    = tmp_reader->block_read_avail();
 
       // Check if we have done this block.
@@ -876,8 +883,11 @@ UnixNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &bu
       Metrics::Counter::increment(net_rsb.fastopen_attempts);
       flags = MSG_FASTOPEN;
     }
+    bool more = false;
 #if defined(MSG_MORE) && defined(TCP_CORK)
-    if (plain_msg_more(corks, this->_write_more, total_written, try_to_write, towrite)) {
+    more = plain_msg_more(mode == CorkMode::PLAIN, this->_write_more, total_written, try_to_write, towrite) ||
+           (mode == CorkMode::KTLS && ktls::send_more(plan, try_to_write));
+    if (more) {
       flags |= MSG_MORE;
     }
 #endif
@@ -895,10 +905,11 @@ UnixNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &bu
 
     if (r > 0) {
       buf.reader()->consume(r);
-      total_written += r;
-#if defined(MSG_MORE) && defined(TCP_CORK)
-      this->_write_corked_tail = (flags & MSG_MORE) != 0;
-#endif
+      total_written            += r;
+      this->_write_corked_tail  = more;
+      if (mode == CorkMode::KTLS) {
+        this->_ktls_open = ktls::advance_open(this->_ktls_open, r, try_to_write, more);
+      }
     }
 
     Metrics::Counter::increment(net_rsb.calls_to_write);
@@ -954,6 +965,13 @@ UnixNetVConnection::_latch_write_msg_more()
 void
 UnixNetVConnection::_push_corked_tail()
 {
+  // TCP_CORK cannot close a kTLS record: a zero-length cmsg does, then the TCP tail is pushed as for plaintext.
+  if (this->_cork_mode() == CorkMode::KTLS) {
+    ktls::push_open_record(this->con.sock.get_fd(), this->_ktls_cmsg_flush);
+    if (this->_ktls_cmsg_flush) {
+      this->_ktls_open = 0;
+    }
+  }
 #if defined(MSG_MORE) && defined(TCP_CORK)
   // Clearing TCP_CORK calls tcp_push_pending_frames(); it leaves the socket's options unchanged unless TCP_CORK was set.
   if (const int err = push_corked_tail(this->con.sock.get_fd()); err < 0) {
@@ -1348,6 +1366,8 @@ UnixNetVConnection::clear()
   _plain_msg_more    = false;
   _write_more        = false;
   _write_corked_tail = false;
+  _ktls_open         = 0;
+  _ktls_cmsg_flush   = false;
 #ifdef DEBUG
   _unsent_tail_check.cancel();
 #endif

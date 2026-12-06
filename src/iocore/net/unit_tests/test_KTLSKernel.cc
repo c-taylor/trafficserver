@@ -449,3 +449,68 @@ TEST_CASE("kTLS kernel probe", "[ktls]")
   CHECK(ktls::stats.cap_probed == nullptr);
 #endif
 }
+
+TEST_CASE("kTLS sendmsg plan", "[ktls]")
+{
+  using ktls::plan_send;
+  constexpr int64_t R = ktls::MAX_RECORD_PAYLOAD;
+
+  // Push pass: up to the last record boundary with MSG_MORE, the final record without.
+  auto p = plan_send(0, 5 * R + 100, false);
+  CHECK(p.len == 5 * R);
+  CHECK(p.more);
+  p = plan_send(0, 100, false);
+  CHECK(p.len == 100);
+  CHECK_FALSE(p.more);
+  // An exact multiple keeps its last full record for the closing call.
+  p = plan_send(0, 3 * R, false);
+  CHECK(p.len == 2 * R);
+  CHECK(p.more);
+  // An open record shifts the boundary.
+  p = plan_send(1000, 2 * R, false);
+  CHECK(p.len == 2 * R - 1000);
+  CHECK(p.more);
+  CHECK((1000 + p.len) % R == 0);
+  p = plan_send(1000, R - 1000, false);
+  CHECK(p.len == R - 1000);
+  CHECK_FALSE(p.more);
+
+  // More to come from the protocol: everything with MSG_MORE.
+  p = plan_send(0, 3 * R + 7, true);
+  CHECK(p.len == 3 * R + 7);
+  CHECK(p.more);
+
+  // MSG_MORE per call: the boundary call of a push pass and any call short of its plan carry it; the closing record's call does
+  // not.
+  CHECK(ktls::send_more(plan_send(0, 5 * R + 100, false), 5 * R));
+  CHECK_FALSE(ktls::send_more(plan_send(0, 100, false), 100));
+  CHECK(ktls::send_more(plan_send(0, 100, false), 60));
+  CHECK(ktls::send_more(plan_send(0, 3 * R + 7, true), 3 * R + 7));
+
+  // The open estimate: a full call without MSG_MORE closes the record; MSG_MORE and short calls leave it open.
+  CHECK(ktls::advance_open(0, 100, 100, false) == 0);
+  CHECK(ktls::advance_open(0, 5 * R, 5 * R, true) == 0);
+  CHECK(ktls::advance_open(0, R + 10, R + 10, true) == 10);
+  CHECK(ktls::advance_open(10, 50, 100, false) == 60);
+  CHECK(ktls::advance_open(R - 5, 10, 10, true) == 5);
+}
+
+TEST_CASE("kTLS close: an open record is pushed unless close_notify does it or the close is forced", "[ktls]")
+{
+  ktls::ConnState st;
+  CHECK(ktls::close_flushes_record(st, true, true));
+  // Nothing open: no syscall.
+  CHECK_FALSE(ktls::close_flushes_record(st, false, true));
+  // Without cmsg flush no pass leaves a record open, and the cmsg would push nothing.
+  CHECK_FALSE(ktls::close_flushes_record(st, true, false));
+
+  st.must_close = true;
+  CHECK_FALSE(ktls::close_flushes_record(st, true, true));
+  st             = {};
+  st.notify_sent = true;
+  CHECK_FALSE(ktls::close_flushes_record(st, true, true));
+  st = {};
+  // The drainer sends close_notify, which pushes the record first.
+  st.notify_pending = true;
+  CHECK_FALSE(ktls::close_flushes_record(st, true, true));
+}

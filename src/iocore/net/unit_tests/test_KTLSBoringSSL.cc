@@ -725,6 +725,9 @@ TEST_CASE("kTLS deferred switch is dropped once kTLS is disabled", "[ktls]")
 
 TEST_CASE("kTLS close_notify: an alert record after the data, retried once TCP has room", "[ktls]")
 {
+  // MSG_MORE leaves the last record open: the alert must close it first, not go out inside it as data.
+  const int more = GENERATE(0, MSG_MORE);
+  CAPTURE(more);
   using Counter           = ts::Metrics::Counter::AtomicType;
   const ktls::Stats saved = ktls::stats;
   Counter           sent_count, eagain, with_queue;
@@ -744,10 +747,10 @@ TEST_CASE("kTLS close_notify: an alert record after the data, retried once TCP h
     SKIP("no kernel TLS ULP; load the tls module");
   }
 
-  // Whole records until the socket refuses more.
+  // Records until the socket refuses more.
   std::string sent;
   std::string chunk(ktls::MAX_RECORD_PAYLOAD, '\0');
-  for (ssize_t n; (n = send(pair.client, chunk.data(), chunk.size(), MSG_DONTWAIT | MSG_NOSIGNAL)) != -1;) {
+  for (ssize_t n; (n = send(pair.client, chunk.data(), chunk.size(), MSG_DONTWAIT | MSG_NOSIGNAL | more)) != -1;) {
     sent.append(chunk.data(), n);
     chunk.assign(chunk.size(), static_cast<char>('a' + sent.size() / chunk.size() % 26));
   }
