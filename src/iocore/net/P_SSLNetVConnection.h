@@ -148,8 +148,13 @@ public:
   int     sslClientHandShakeEvent(int &err);
   void    net_read_io(NetHandler *nh) override;
   int64_t load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf, int64_t &total_written, int &needs) override;
-  void    do_io_close(int lerrno = -1) override;
-  void    do_io_shutdown(ShutdownHowTo_t howto) override;
+  void
+  set_coalesce_frame_blocks(bool on) override
+  {
+    _coalesce_frame_blocks = on;
+  }
+  void do_io_close(int lerrno = -1) override;
+  void do_io_shutdown(ShutdownHowTo_t howto) override;
 
   ////////////////////////////////////////////////////////////
   // Instances of NetVConnection should be allocated        //
@@ -440,6 +445,8 @@ private:
 
   bool transparentPassThrough = false;
   bool allowPlain             = false;
+  // set_coalesce_frame_blocks(): Gather every sub-record block, not only a slice that fits gather_buf.
+  bool _coalesce_frame_blocks = false;
 
   int sent_cert = 0;
 
