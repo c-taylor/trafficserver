@@ -170,6 +170,130 @@ TEST_CASE("kTLS mode for new connections", "[ktls]")
   static_assert(mode_for(true, false, true, ktls::Caps{true, true}, AES_128) == Mode::ATS);
 }
 
+TEST_CASE("kTLS per-SNI precedence", "[ktls]")
+{
+  using ktls::Mode;
+  using ktls::Policy;
+  constexpr uint8_t AES_128 = cipher_bit(Cipher::AES_128_GCM);
+  ktls::Caps        tx;
+  tx.ulp         = true;
+  tx.tx13_aes128 = true;
+  ktls::Caps none;
+
+  // Availability ignores proxy.config.ssl.ktls.enabled; the default mode is exactly mode_for().
+  for (bool enabled : {false, true}) {
+    for (bool library : {false, true}) {
+      for (bool ats : {false, true}) {
+        for (const ktls::Caps &c : {tx, none}) {
+          for (uint8_t ciphers : {AES_128, uint8_t{0}}) {
+            const Policy p = ktls::policy_for(enabled, library, ats, c, ciphers);
+            CHECK(p.available == ktls::mode_for(true, library, ats, c, ciphers));
+            CHECK(p.by_default == enabled);
+            CHECK(p.default_mode() == ktls::mode_for(enabled, library, ats, c, ciphers));
+          }
+        }
+      }
+    }
+  }
+
+  // sni.yaml wins either way; unset follows the record.
+  for (bool enabled : {false, true}) {
+    const Policy p = ktls::policy_for(enabled, false, true, tx, AES_128);
+    CHECK(p.for_connection(true) == Mode::ATS);
+    CHECK(p.for_connection(false) == Mode::NONE);
+    CHECK(p.for_connection(std::nullopt) == p.default_mode());
+    // Only false, and only where ATS could switch, counts as sni_disabled.
+    CHECK(p.sni_disabled(false));
+    CHECK_FALSE(p.sni_disabled(true));
+    CHECK_FALSE(p.sni_disabled(std::nullopt));
+  }
+  // sni.yaml cannot enable what the library, build or kernel cannot do.
+  CHECK(ktls::policy_for(false, false, true, none, AES_128).for_connection(true) == Mode::NONE);
+  CHECK(ktls::policy_for(false, false, false, tx, AES_128).for_connection(true) == Mode::NONE);
+  CHECK_FALSE(ktls::policy_for(true, false, true, none, AES_128).sni_disabled(false));
+  // OpenSSL: the library's kTLS, per name too; no ATS switch for false to skip.
+  CHECK(ktls::policy_for(false, true, false, none, 0).for_connection(true) == Mode::LIBRARY);
+  CHECK_FALSE(ktls::policy_for(true, true, false, none, 0).sni_disabled(false));
+  static_assert(Policy{Mode::ATS, false}.for_connection(true) == Mode::ATS);
+  static_assert(Policy{Mode::ATS, true}.for_connection(false) == Mode::NONE);
+}
+
+TEST_CASE("kTLS for sni.yaml ktls: true names", "[ktls]")
+{
+  using ktls::Mode;
+  using ktls::named_mode;
+  using ktls::NamedMode;
+  constexpr ktls::Policy ats{Mode::ATS, false}, library{Mode::LIBRARY, false}, none{Mode::NONE, false};
+
+  CHECK(named_mode(ats, false, false, true, false) == NamedMode::UNUSED);
+  CHECK(named_mode(ats, true, false, true, false) == NamedMode::ATS);
+  // ATS swaps the corking BIO for its own at the switch.
+  CHECK(named_mode(ats, true, false, true, true) == NamedMode::ATS);
+  CHECK(named_mode(library, true, true, false, false) == NamedMode::LIBRARY);
+  CHECK(named_mode(library, true, true, false, true) == NamedMode::CORKED);
+  // Built, but the kernel or the cipher set rules it out.
+  CHECK(named_mode(none, true, false, true, false) == NamedMode::KERNEL);
+  // BoringSSL configured with -DENABLE_ATS_KTLS=OFF, or a library without kTLS.
+  CHECK(named_mode(none, true, false, false, false) == NamedMode::UNSUPPORTED);
+}
+
+TEST_CASE("kTLS load updates: probe and warnings", "[ktls]")
+{
+  using ktls::NamedMode;
+  constexpr bool  LIBRARY = true, ATS = true;
+  ktls::LoadState s;
+
+  SECTION("Record at 0: no probe before sni.yaml has loaded, then one for a ktls: true name")
+  {
+    ktls::LoadStep step = ktls::on_load(s, false, std::nullopt, !LIBRARY, ATS);
+    CHECK_FALSE(step.probe.has_value());
+    CHECK_FALSE(step.warn_settings);
+    step = ktls::on_load(s, std::nullopt, true, !LIBRARY, ATS);
+    CHECK(step.probe == true);
+    CHECK(step.warn_settings);
+    // An SSL reload keeps the sni.yaml answer, and warns no more.
+    step = ktls::on_load(s, false, std::nullopt, !LIBRARY, ATS);
+    CHECK(step.probe == true);
+    CHECK_FALSE(step.warn_settings);
+    // Removing the name unwants it; adding it back warns again.
+    step = ktls::on_load(s, std::nullopt, false, !LIBRARY, ATS);
+    CHECK(step.probe == false);
+    CHECK_FALSE(step.warn_settings);
+    CHECK(ktls::on_load(s, std::nullopt, true, !LIBRARY, ATS).warn_settings);
+  }
+  SECTION("Record at 0 and no ktls: true name: sni.yaml's load says not wanted")
+  {
+    ktls::on_load(s, false, std::nullopt, !LIBRARY, ATS);
+    const ktls::LoadStep step = ktls::on_load(s, std::nullopt, false, !LIBRARY, ATS);
+    CHECK(step.probe == false);
+    CHECK_FALSE(step.warn_settings);
+  }
+  SECTION("Record at 1: probed at once; a name adds nothing, and turning the record off keeps the name's want")
+  {
+    ktls::LoadStep step = ktls::on_load(s, true, std::nullopt, !LIBRARY, ATS);
+    CHECK(step.probe == true);
+    CHECK(step.warn_settings);
+    CHECK_FALSE(ktls::on_load(s, std::nullopt, true, !LIBRARY, ATS).warn_settings);
+    step = ktls::on_load(s, false, std::nullopt, !LIBRARY, ATS);
+    CHECK(step.probe == true);
+    CHECK_FALSE(step.warn_settings);
+  }
+  SECTION("Settings warnings are for ATS-managed kTLS only")
+  {
+    CHECK_FALSE(ktls::on_load(s, true, true, LIBRARY, !ATS).warn_settings);
+    CHECK_FALSE(ktls::on_load(s, true, true, !LIBRARY, !ATS).warn_settings);
+  }
+  SECTION("The named mode logs once per change, and not while no name wants kTLS")
+  {
+    CHECK_FALSE(ktls::note_named(s, NamedMode::UNUSED));
+    CHECK(ktls::note_named(s, NamedMode::ATS));
+    CHECK_FALSE(ktls::note_named(s, NamedMode::ATS));
+    CHECK(ktls::note_named(s, NamedMode::KERNEL));
+    CHECK_FALSE(ktls::note_named(s, NamedMode::UNUSED));
+    CHECK(ktls::note_named(s, NamedMode::KERNEL));
+  }
+}
+
 TEST_CASE("kTLS fallback counters", "[ktls]")
 {
   using ktls::Fallback;

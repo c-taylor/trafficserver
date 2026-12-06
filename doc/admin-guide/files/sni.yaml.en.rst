@@ -456,6 +456,26 @@ tunnel_alpn                              Inbound   List of ALPN Protocol Ids for
 server_max_early_data                    Inbound   Specifies the maximum amount of early data in bytes that is permitted to be sent on a single connection.
 
                                                    If not specified, the value of :ts:cv:`proxy.config.ssl.server.max_early_data` is used.
+
+ktls                                     Inbound   :code:`true` or :code:`false`: whether connections for this name use kernel TLS, in
+                                                   place of :ts:cv:`proxy.config.ssl.ktls.enabled`. :code:`true` applies even when
+                                                   that record is ``0``, where kernel TLS is available: in the TLS library (OpenSSL),
+                                                   or in |TS| and the kernel (BoringSSL). Under BoringSSL the other conditions under
+                                                   :ts:cv:`proxy.config.ssl.ktls.enabled` still apply, so tunnels stay on userspace
+                                                   TLS, and the first :code:`true` makes |TS| probe the kernel and check the kernel
+                                                   TLS settings, as the record does. :code:`false` never attempts the move, counted
+                                                   in ``proxy.process.ssl.ktls.sni_disabled`` where |TS| could run kernel TLS. With
+                                                   OpenSSL a name's ``ktls`` does not change
+                                                   :ts:cv:`proxy.config.ssl.server.write_msg_more` corking, which is chosen before
+                                                   the server name is known, and :code:`true` has no effect on corked connections.
+                                                   A reload applies to new connections.
+
+                                                   This is a performance setting, not a security control: the client chooses the
+                                                   server name, so it can send another name, including one that differs from its
+                                                   ``Host``, and get that name's ``ktls``. Kernel TLS sends the same bytes on the
+                                                   wire as userspace TLS.
+
+                                                   If not specified, :ts:cv:`proxy.config.ssl.ktls.enabled` decides.
 ======================================== ========= ========================================================================================
 
 Pre-warming TLS Tunnel
