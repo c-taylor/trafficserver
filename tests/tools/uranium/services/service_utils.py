@@ -167,3 +167,25 @@ def record_default(ats: ATS, name: str) -> str:
     """
 
     return record_description(ats, name)["Default Value"]
+
+
+def parse_record_range(check: str) -> tuple[int, int]:
+    """Parse an integer range syntax check such as ``[0-1000]``.
+
+    :param check: The Syntax Check field of a record description.
+    """
+
+    match = re.fullmatch(r"\[(-?\d+)-(-?\d+)\]", check)
+    if match is None:
+        raise ValueError(f"Not an integer range: {check!r}")
+    return int(match.group(1)), int(match.group(2))
+
+
+def record_range(ats: ATS, name: str) -> tuple[int, int]:
+    """Return the inclusive bounds of an integer record's range as ATS registered it.
+
+    :param ats: Traffic Server instance queried through traffic_ctl.
+    :param name: Fully qualified record name.
+    """
+
+    return parse_record_range(record_description(ats, name)["Syntax Check"])
