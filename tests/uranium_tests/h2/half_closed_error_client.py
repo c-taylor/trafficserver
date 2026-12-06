@@ -287,7 +287,7 @@ def run(args: argparse.Namespace) -> int:
             body = read_until_half_closed(sock, start)
 
             # ATS queues the DATA frame for the second part without a flush,
-            # and the long write_time_threshold keeps it queued.
+            # and the cork timer keeps it queued for cork.timeout.
             origin.send_second_part.set()
             if not origin.second_part_sent.wait(args.socket_timeout) or origin.error is not None:
                 print(f'FAIL: the origin did not send the second part: {origin.error}', file=sys.stderr)
@@ -320,8 +320,8 @@ def run(args: argparse.Namespace) -> int:
         origin.join()
 
     print(f'body={body!r}')
-    # The retransmit timer would flush the DATA too, but only after the long
-    # write_time_threshold. A close that soon proves the timer did not.
+    # The cork timer would flush the DATA too, but only after cork.timeout. A
+    # close sooner than that proves the timer did not.
     if close_delay > args.max_close_delay:
         print(f'FAIL: ATS took {close_delay:.2f}s to close after the PING', file=sys.stderr)
         return 1

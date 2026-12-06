@@ -152,18 +152,10 @@ Http2CommonSession::xmit(const Http2TxFrame &frame, bool flush)
 {
   int64_t len                       = frame.write_to(this->write_buffer);
   this->_pending_sending_data_size += len;
-  if (!flush) {
-    // Flush if we already use half of the buffer to avoid adding a new block to the chain.
-    // A frame size can be 16MB at maximum so blocks can be added, but that's fine.
-    if (this->_pending_sending_data_size >= this->_write_size_threshold) {
-      flush = true;
-    } else {
-      // Observe that schedule_transmit will only schedule the first time we
-      // don't flush because the threshold is not met.
-      this->connection_state.schedule_retransmit(HRTIME_MSECONDS(Http2::write_time_threshold));
-    }
-  }
-  if (flush) {
+  // Flush if we already use half of the buffer to avoid adding a new block to the chain.
+  // A frame size can be 16MB at maximum so blocks can be added, but that's fine.
+  // Otherwise pending frames are flushed when their stream ends or is blocked, or by the cork timer once it runs dry.
+  if (flush || this->_pending_sending_data_size >= this->_write_size_threshold) {
     this->flush();
   }
 
@@ -173,11 +165,26 @@ Http2CommonSession::xmit(const Http2TxFrame &frame, bool flush)
 void
 Http2CommonSession::flush()
 {
-  this->connection_state.cancel_retransmit();
   if (this->_pending_sending_data_size > 0) {
+    // Nothing is left for the cork timer.
+    this->connection_state.cancel_cork_timer();
     this->_pending_sending_data_size = 0;
     this->_write_buffer_last_flush   = ink_get_hrtime();
     write_reenable();
+  }
+}
+
+void
+Http2CommonSession::flush_or_arm_cork()
+{
+  if (this->_pending_sending_data_size == 0) {
+    return;
+  }
+  // Hold the frames up to cork.timeout for more data.
+  if (Http2::cork_enabled) {
+    this->connection_state.arm_cork_timer();
+  } else {
+    this->flush();
   }
 }
 

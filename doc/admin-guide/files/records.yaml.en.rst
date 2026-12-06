@@ -6259,10 +6259,46 @@ HTTP/2 Configuration
 .. ts:cv:: CONFIG proxy.config.http2.write_time_threshold INT 100
    :reloadable:
    :units: milliseconds
+   :deprecated:
 
-   Specifies the time threshold for triggering write operation for sending HTTP/2
-   frames. Write operation will be triggered at least once every this configured
-   number of millisecond regardless of pending data size.
+   Replaced by :ts:cv:`proxy.config.http2.cork.timeout`. It set the timer that
+   wrote frames left when a stream ran out of data. When this record is set and
+   :ts:cv:`proxy.config.http2.cork.timeout` is not, its value, capped at
+   ``1000``, is used as the cork timeout; When both are set,
+   :ts:cv:`proxy.config.http2.cork.timeout` is used. Setting this record logs a
+   deprecation warning. A :file:`records.yaml` that lists this record, as one
+   copied from the defaults does, keeps its value, ``100`` by default, as the
+   cork timeout; Remove it and restart |TS| for the
+   :ts:cv:`proxy.config.http2.cork.timeout` default.
+
+.. ts:cv:: CONFIG proxy.config.http2.cork.enabled INT 1
+   :reloadable:
+
+   When a stream runs out of data, hold the session's pending frames, from all
+   its streams, for up to :ts:cv:`proxy.config.http2.cork.timeout` before
+   writing them. Frames are written at once when the stream or the connection
+   has no flow-control window left. With
+   :ts:cv:`proxy.config.http2.stream_priority_enabled` set, a stream that runs
+   out of data is written at once.
+
+   ===== ======================================================================
+   Value Description
+   ===== ======================================================================
+   ``0`` Write frames as soon as a stream runs out of data, for interactive
+         streams that need each write sent at once, such as gRPC server
+         streaming or server-sent events.
+   ``1`` Wait up to :ts:cv:`proxy.config.http2.cork.timeout` for more data (default).
+   ===== ======================================================================
+
+.. ts:cv:: CONFIG proxy.config.http2.cork.timeout INT 40
+   :reloadable:
+   :units: milliseconds
+
+   The longest :ts:cv:`proxy.config.http2.cork.enabled` holds frames, from
+   ``0`` (the next event loop pass) to ``1000``. It sets the write cadence of a
+   trickling response. The default, 40 milliseconds, shortens the 100
+   millisecond cadence that :ts:cv:`proxy.config.http2.write_time_threshold`
+   gave a trickling response in earlier releases.
 
 .. ts:cv:: CONFIG proxy.config.http2.default_buffer_water_mark INT 32768
    :reloadable:

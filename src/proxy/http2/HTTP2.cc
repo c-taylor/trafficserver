@@ -32,7 +32,9 @@
 
 #include "../../records/P_RecCore.h"
 
+#include <algorithm>
 #include <cinttypes>
+#include <cstring>
 
 const char *const HTTP2_CONNECTION_PREFACE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
@@ -67,6 +69,67 @@ establish_flow_control_policy(const char *name, std::atomic<Http2FlowControlPoli
   RecRegisterConfigUpdateCb(name, update, &policy);
   data.rec_int = RecGetRecordInt(name).value_or(0);
   update(name, RECD_INT, data, &policy);
+}
+
+DbgCtl dbg_ctl_http2_con{"http2_con"};
+
+constexpr char WRITE_TIME_THRESHOLD[] = "proxy.config.http2.write_time_threshold";
+constexpr char CORK_ENABLED[]         = "proxy.config.http2.cork.enabled";
+constexpr char CORK_TIMEOUT[]         = "proxy.config.http2.cork.timeout";
+// The upper bound of proxy.config.http2.cork.timeout in RecordsConfig.cc.
+constexpr RecInt CORK_TIMEOUT_MAX_MS = 1000;
+
+// A live change is explicit, though traffic_ctl config set records it with the default source.
+bool write_time_threshold_changed = false;
+bool cork_timeout_changed         = false;
+
+bool
+set_explicitly(const char *name, bool changed, bool lock)
+{
+  RecSourceT source = REC_SOURCE_NULL;
+  RecGetRecordSource(name, &source, lock);
+  return changed || source == REC_SOURCE_EXPLICIT || source == REC_SOURCE_ENV;
+}
+
+// An explicit write_time_threshold, which is deprecated, sets the cork timeout unless cork.timeout is explicit too.
+void
+apply_cork_config(bool warn, bool lock)
+{
+  RecInt timeout = RecGetRecordInt(CORK_TIMEOUT, lock).value_or(Http2::cork_timeout);
+  if (set_explicitly(WRITE_TIME_THRESHOLD, write_time_threshold_changed, lock)) {
+    if (!set_explicitly(CORK_TIMEOUT, cork_timeout_changed, lock)) {
+      timeout = std::min(RecGetRecordInt(WRITE_TIME_THRESHOLD, lock).value_or(timeout), CORK_TIMEOUT_MAX_MS);
+      if (warn) {
+        Warning("%s is deprecated; use %s instead. Using %" PRId64 " ms for now.", WRITE_TIME_THRESHOLD, CORK_TIMEOUT, timeout);
+      }
+    } else if (warn) {
+      Warning("%s is deprecated and ignored in favour of %s (%" PRId64 " ms).", WRITE_TIME_THRESHOLD, CORK_TIMEOUT, timeout);
+    }
+  }
+  Http2::cork_enabled = static_cast<uint32_t>(RecGetRecordInt(CORK_ENABLED, lock).value_or(Http2::cork_enabled));
+  Http2::cork_timeout = static_cast<uint32_t>(timeout);
+  Dbg(dbg_ctl_http2_con, "cork enabled=%u timeout=%u ms", Http2::cork_enabled, Http2::cork_timeout);
+}
+
+// The cookie is the record's changed flag, if it has one.
+int
+cork_record_updated(const char *name, RecDataT, RecData, void *cookie)
+{
+  if (cookie != nullptr) {
+    *static_cast<bool *>(cookie) = true;
+  }
+  // The update pass holds the records lock.
+  apply_cork_config(strcmp(name, WRITE_TIME_THRESHOLD) == 0, false);
+  return REC_ERR_OKAY;
+}
+
+void
+establish_cork_config()
+{
+  RecRegisterConfigUpdateCb(WRITE_TIME_THRESHOLD, cork_record_updated, &write_time_threshold_changed);
+  RecRegisterConfigUpdateCb(CORK_ENABLED, cork_record_updated, nullptr);
+  RecRegisterConfigUpdateCb(CORK_TIMEOUT, cork_record_updated, &cork_timeout_changed);
+  apply_cork_config(true, true);
 }
 
 } // namespace
@@ -527,7 +590,8 @@ uint32_t Http2::header_table_size_limit            = 65536;
 uint32_t Http2::write_buffer_block_size            = 262144;
 int64_t  Http2::write_buffer_block_size_index      = BUFFER_SIZE_INDEX_256K;
 float    Http2::write_size_threshold               = 0.5;
-uint32_t Http2::write_time_threshold               = 100;
+uint32_t Http2::cork_enabled                       = 1;
+uint32_t Http2::cork_timeout                       = 40;
 uint32_t Http2::buffer_water_mark                  = 0;
 
 void
@@ -573,10 +637,11 @@ Http2::init()
   RecEstablishStaticConfigUInt32(header_table_size_limit, "proxy.config.http2.header_table_size_limit");
   RecEstablishStaticConfigUInt32(write_buffer_block_size, "proxy.config.http2.write_buffer_block_size");
   RecEstablishStaticConfigFloat(write_size_threshold, "proxy.config.http2.write_size_threshold");
-  RecEstablishStaticConfigUInt32(write_time_threshold, "proxy.config.http2.write_time_threshold");
   RecEstablishStaticConfigUInt32(buffer_water_mark, "proxy.config.http2.default_buffer_water_mark");
 
   write_buffer_block_size_index = iobuffer_size_to_index(Http2::write_buffer_block_size, MAX_BUFFER_SIZE_INDEX);
+
+  establish_cork_config();
 
   // If any settings is broken, ATS should not start
   ink_release_assert(http2_settings_parameter_is_valid({HTTP2_SETTINGS_MAX_CONCURRENT_STREAMS, max_concurrent_streams_in}));

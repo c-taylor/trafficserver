@@ -389,6 +389,23 @@ The following :file:`records.yaml` changes have been made:
   per-client limit, those addresses can now also connect when ATS is at the connection limit, and
   they can take ATS past that limit. Review the list before you upgrade.
 
+- HTTP/2 frames left when a stream runs out of data are now held for up to
+  :ts:cv:`proxy.config.http2.cork.timeout`, ``40`` milliseconds by default, or
+  written at once with :ts:cv:`proxy.config.http2.cork.enabled` set to ``0``.
+  A trickling response is therefore written every 40 milliseconds where it was
+  written every :ts:cv:`proxy.config.http2.write_time_threshold`, 100 by
+  default. With :ts:cv:`proxy.config.http2.stream_priority_enabled` set, a
+  stream that runs out of data is still written at once.
+  :ts:cv:`proxy.config.http2.write_time_threshold` is deprecated, and setting
+  it logs a warning. When it is set and
+  :ts:cv:`proxy.config.http2.cork.timeout` is not, its value, capped at
+  ``1000``, is used as the cork timeout; When both are set,
+  :ts:cv:`proxy.config.http2.cork.timeout` is used. A :file:`records.yaml`
+  that lists :ts:cv:`proxy.config.http2.write_time_threshold`, as one copied
+  from the defaults does, therefore keeps its value as the cork timeout: 100
+  milliseconds for the old default. Remove the record and restart |TS| for the
+  40 millisecond default; A reload does not reset it.
+
 :ts:cv:`proxy.config.net.inactivity_check_frequency` no longer trades load for
 timeout accuracy, and if you raised it you are now paying the accuracy for
 nothing.

@@ -36,7 +36,7 @@
 // HTTP2_SESSION_EVENT_RECV   Http2Frame *          Received a frame
 // HTTP2_SESSION_EVENT_PRIO   Http2Frame *          Send this priority frame
 // HTTP2_SESSION_EVENT_DATA   Http2Frame *          Send the data frames in the stream
-// HTTP2_SESSION_EVENT_XMIT   Http2CommonSession *  Try retransmitting frames.
+// HTTP2_SESSION_EVENT_XMIT   Http2CommonSession *  The cork timer expired: Flush pending frames.
 
 #define HTTP2_SESSION_EVENT_INIT          (HTTP2_SESSION_EVENTS_START + 1)
 #define HTTP2_SESSION_EVENT_FINI          (HTTP2_SESSION_EVENTS_START + 2)
@@ -93,6 +93,8 @@ public:
   void    write_reenable();
   int64_t xmit(const Http2TxFrame &frame, bool flush = true);
   void    flush();
+  // A stream has run dry: Flush, or arm the cork timer when enabled.
+  void flush_or_arm_cork();
 
   int64_t          get_connection_id();
   Ptr<ProxyMutex> &get_mutex();
@@ -113,10 +115,11 @@ public:
   // Record history from Http2ConnectionState
   void remember(const SourceLocation &location, int event, int reentrant = NO_REENTRANT);
 
-  int64_t write_avail();
-  bool    is_write_high_water() const;
-  bool    has_unsent_data() const;
-  int64_t unsent_bytes() const;
+  int64_t  write_avail();
+  bool     is_write_high_water() const;
+  bool     has_unsent_data() const;
+  int64_t  unsent_bytes() const;
+  uint32_t pending_sending_data_size() const;
 
   virtual ProxySession *get_proxy_session() = 0;
 
@@ -229,6 +232,12 @@ inline bool
 Http2CommonSession::is_recursing() const
 {
   return recursion > 0;
+}
+
+inline uint32_t
+Http2CommonSession::pending_sending_data_size() const
+{
+  return _pending_sending_data_size;
 }
 
 inline bool
