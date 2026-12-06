@@ -20,7 +20,7 @@ import sys
 import time
 from pathlib import Path
 import pytest
-from tools.uranium.services import ATS, ATSFactory, Curl, ServiceFactory, record_default
+from tools.uranium.services import ATS, ATSFactory, Curl, ServiceFactory, record_default, record_range
 
 # 89 printable characters: a prime period exposes misplaced payloads.
 ALPHABET = "".join(chr(c) for c in range(33, 122))
@@ -37,6 +37,7 @@ MID = 5000  # One DATA frame: over 4 KiB, under one full frame.
 CONFIG_UPDATE_MS = 20  # proxy.config.config_update_interval_ms: record callbacks, which carry a live change to HttpConfig
 MODE_WAIT_S = 10  # The longest a live change may take to reach new transactions; HttpConfig reloads a second after it
 FALLBACK = "proxy.process.http2.data_by_reference_fallback"
+VALIDITY_CHECK_FAILED = "Validity check failed"  # The RPC's error for a value outside a record's range
 
 
 def body_of(length: int, seed: int = 0) -> str:
@@ -57,8 +58,9 @@ def by_reference_sessions(ats: ATS) -> int:
     return metric(ats, "proxy.process.http2.data_by_reference_sessions")
 
 
-def writes_by_reference(mode: int) -> bool:
-    return mode == 1
+def writes_by_reference(mode: int, transport: str) -> bool:
+    # Mode 2 needs a transport that sends iovecs directly: h2c here, as this test leaves kTLS off.
+    return mode == 1 or (mode == 2 and transport == "h2c")
 
 
 def wait_for_cache_hits(ats: ATS, count: int, timeout: float = 1.0) -> bool:
@@ -72,7 +74,7 @@ def wait_for_cache_hits(ats: ATS, count: int, timeout: float = 1.0) -> bool:
 
 
 @pytest.mark.parametrize("transport", ("tls", "h2c"))
-@pytest.mark.parametrize("by_reference, flip_to", ((0, 1), (1, 0)))
+@pytest.mark.parametrize("by_reference, flip_to", ((0, 1), (1, 0), (0, 2), (2, 0)))
 def test_h2_data_by_reference(
     ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, transport: str, by_reference: int, flip_to: int
 ) -> None:
@@ -118,7 +120,7 @@ def test_h2_data_by_reference(
             raise AssertionError(f"{path}: none of {CACHE_ATTEMPTS} fetches after the origin's was a cache hit")
     # One session per fetch; sequential fetches stay within the default cap.
     sessions = by_reference_sessions(ats)
-    assert sessions == (fetches if writes_by_reference(by_reference) else 0)
+    assert sessions == (fetches if writes_by_reference(by_reference, transport) else 0)
     assert metric(ats, FALLBACK) == fallback
 
     def target(*paths: str) -> str:
@@ -146,7 +148,7 @@ def test_h2_data_by_reference(
     client.start()
     client.wait_for_output("WAITING", timeout=30)
     # The client's session counts if it started by reference.
-    sessions += 1 if writes_by_reference(by_reference) else 0
+    sessions += 1 if writes_by_reference(by_reference, transport) else 0
     assert by_reference_sessions(ats) == sessions
     flip = ats.traffic_ctl("config", "set", RECORD, str(flip_to))
     assert flip.returncode == 0, flip.output
@@ -157,7 +159,7 @@ def test_h2_data_by_reference(
         fetch_and_check("/small", "probe")
         wrote = by_reference_sessions(ats) > before
         sessions += wrote
-        if wrote == writes_by_reference(flip_to):
+        if wrote == writes_by_reference(flip_to, transport):
             break
         assert time.monotonic() < deadline, f"no new session wrote in mode {flip_to}"
     go_file.touch()
@@ -166,7 +168,7 @@ def test_h2_data_by_reference(
     fetched = sum(len(step.split(",")) for step in before_flip + after_flip if not step.startswith("rst:"))
     assert result.stdout.count("ok ") == fetched, result.output
     # Streams that start after the flip use the new mode: counted if the session had not been.
-    if writes_by_reference(flip_to) and not writes_by_reference(by_reference):
+    if writes_by_reference(flip_to, transport) and not writes_by_reference(by_reference, transport):
         sessions += 1
     assert by_reference_sessions(ats) == sessions
 
@@ -179,7 +181,7 @@ def test_h2_data_by_reference(
     assert "aborted /large" in aborted.stdout, aborted.output
     fetch_and_check("/large", "after abort")
     # New sessions use the new mode.
-    sessions += 2 if writes_by_reference(flip_to) else 0
+    sessions += 2 if writes_by_reference(flip_to, transport) else 0
     assert by_reference_sessions(ats) == sessions
 
 
@@ -200,7 +202,38 @@ def test_h2_data_by_reference_default(ats_factory: ATSFactory, services: Service
     for attempt in ("origin", "cache"):
         result = curl.run_for(ats, f"{base}/large")
         assert result.returncode == 0 and result.stdout == bodies["/large"], f"{attempt}: {len(result.stdout)} bytes"
-    assert by_reference_sessions(ats) == (2 if writes_by_reference(int(default)) else 0)
+    assert by_reference_sessions(ats) == (2 if writes_by_reference(int(default), "h2c") else 0)
+
+
+def test_h2_data_by_reference_invalid(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """traffic_ctl config set refuses a value outside the registered range, leaving the record as it was, and accepts the
+    range's top.
+
+    :param ats_factory: Proxy factory.
+    :param services: Origin and client factory.
+    """
+    ats = start_ats(ats_factory, services, {"/small": body_of(SMALL)}, {})
+    low, high = record_range(ats, RECORD)
+    default = record_default(ats, RECORD)
+
+    def current() -> str:
+        result = ats.traffic_ctl("config", "get", RECORD)
+        assert result.returncode == 0, result.output
+        return result.stdout.split()[-1]
+
+    def refused(value: int) -> None:
+        result = ats.traffic_ctl("config", "set", RECORD, str(value))
+        assert result.returncode != 0 and VALIDITY_CHECK_FAILED in result.output, result.output
+
+    # The RPC checks and sets the value before replying: an accepted one shows at once, ahead of its update callback.
+    for value in (low - 1, high + 1):
+        refused(value)
+        assert current() == default
+    accepted = ats.traffic_ctl("config", "set", RECORD, str(high))
+    assert accepted.returncode == 0, accepted.output
+    assert current() == str(high)
+    refused(high + 1)
+    assert current() == str(high)
 
 
 @pytest.mark.parametrize("min_size", (None, 4096), ids=("default", "4096"))

@@ -19,9 +19,10 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 import pytest
-from tools.uranium.services import ATS, ATSFactory, Curl, ServiceFactory, offset_body, wait_for_file_lines
+from tools.uranium.services import ATS, ATSFactory, Curl, ServiceFactory, debug_lines, offset_body, wait_for_file_lines
 from uranium_tests.tls.ktls.ktls_helpers import (
     DEBUG_RECORDS,
     HOST,
@@ -30,6 +31,7 @@ from uranium_tests.tls.ktls.ktls_helpers import (
     assert_clean,
     close_counters,
     metric,
+    sha256_of,
     skip_without_ktls,
     skip_without_test_fault,
     tls_library_is,
@@ -39,10 +41,20 @@ pytestmark = LINUX_KTLS
 
 OBJECTS = {"/small": 100, "/large": 1024 * 1024 + 123, "/huge": 5 * 1024 * 1024}
 FRAME = 16384  # RFC 9113 section 6.5.2: the initial SETTINGS_MAX_FRAME_SIZE, which curl keeps.
+BY_REFERENCE = "proxy.config.http2.write_data_by_reference"
 BY_REFERENCE_SESSIONS = "proxy.process.http2.data_by_reference_sessions"
 MIN_SIZE = "proxy.config.http2.write_data_by_reference_min_size"
 # Connections per fetch_all() whose body has DATA payloads of at least FRAME, the minimum set below; shorter ones are copied.
 REFERENCING = 2 * sum(1 for length in OBJECTS.values() if length >= FRAME)
+# Mode 2 writes DATA by reference once kTLS TX is live; HTTP/1.1 has no DATA frames, so only HTTP/2 runs it.
+BY_REFERENCE_CASES = (*((protocol, mode) for protocol in ("--http1.1", "--http2") for mode in (0, 1)), ("--http2", 2))
+H2_WATER_MARK = "proxy.config.http2.default_buffer_water_mark"
+WATER_MARK = 32768  # Set by the tests that derive from it
+CONFIG_UPDATE_MS = 20  # proxy.config.config_update_interval_ms: record callbacks, which carry a live change to the net threads
+MODE_WAIT_S = 10  # The longest a live change may take to reach new transactions; HttpConfig reloads a second after it
+H2_FETCH_CLIENT = Path(__file__).parents[2] / "h2" / "h2_fetch_client.py"
+SWITCHED = r"kTLS TX on fd="
+WROTE_BY_REFERENCE = r"\] DATA by reference"
 
 
 def start_ktls_ats(ats_factory: ATSFactory, services: ServiceFactory, records: dict[str, object], fault: int | None = None) -> ATS:
@@ -90,6 +102,28 @@ def fetch_all(ats: ATS, curl: Curl, options: str) -> int:
     return connections
 
 
+def assert_by_reference_sessions(ats: ATS, protocol: str, by_reference: int, connections: int) -> None:
+    """Over HTTP/2, mode 1 writes DATA by reference on every session with a body of full frames, and mode 2 on each of those whose
+    switch came before its first such frame, which only a deferred switch can miss; HTTP/1.1 and mode 0 never do.
+
+    :param ats: A started Traffic Server.
+    :param protocol: curl protocol flag.
+    :param by_reference: proxy.config.http2.write_data_by_reference.
+    :param connections: Connections that switched to kTLS, all from fetch_all() calls.
+    """
+    sessions = metric(ats, BY_REFERENCE_SESSIONS)
+    referencing = connections // (2 * len(OBJECTS)) * REFERENCING
+    if protocol != "--http2" or by_reference == 0:
+        assert sessions == 0, f"{sessions} sessions wrote DATA by reference"
+    elif by_reference == 1:
+        assert sessions == referencing, f"{sessions} of {referencing} sessions wrote DATA by reference"
+    else:
+        deferred = metric(ats, "switch_deferred")
+        assert referencing - deferred <= sessions <= referencing, (
+            f"{sessions} of {referencing} sessions wrote DATA by reference, {deferred} switches deferred"
+        )
+
+
 def switched_by_cipher(ats: ATS) -> int:
     """The per-cipher switch counters' sum, which must equal tx_switched.
 
@@ -98,8 +132,7 @@ def switched_by_cipher(ats: ATS) -> int:
     return sum(metric(ats, f"tx_switched_{cipher}") for cipher in ("aes128", "aes256", "chacha"))
 
 
-@pytest.mark.parametrize("protocol", ("--http1.1", "--http2"))
-@pytest.mark.parametrize("by_reference", (0, 1))
+@pytest.mark.parametrize(("protocol", "by_reference"), BY_REFERENCE_CASES)
 @pytest.mark.parametrize("cork", (0, 1))
 def test_ktls_switch(
     ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, protocol: str, by_reference: int, cork: int
@@ -113,17 +146,11 @@ def test_ktls_switch(
     :param by_reference: proxy.config.http2.write_data_by_reference.
     :param cork: proxy.config.ssl.ktls.cork.
     """
-    ats = start_ktls_ats(
-        ats_factory, services, {"proxy.config.http2.write_data_by_reference": by_reference, "proxy.config.ssl.ktls.cork": cork}
-    )
+    ats = start_ktls_ats(ats_factory, services, {BY_REFERENCE: by_reference, "proxy.config.ssl.ktls.cork": cork})
     connections = fetch_all(ats, curl, f"--tlsv1.3 {protocol}")
     assert metric(ats, "tx_switched") == connections
     assert switched_by_cipher(ats) == connections
-    sessions = metric(ats, BY_REFERENCE_SESSIONS)
-    if protocol == "--http2" and by_reference:
-        assert sessions == REFERENCING, f"{sessions} of {REFERENCING} sessions wrote DATA by reference"
-    else:
-        assert sessions == 0
+    assert_by_reference_sessions(ats, protocol, by_reference, connections)
     assert_clean(ats)
 
 
@@ -185,7 +212,8 @@ def test_ktls_switch_from_corking_bio(ats_factory: ATSFactory, services: Service
 def test_ktls_fallback_fault(
     ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, fault: int, counter: str, deferred: int
 ) -> None:
-    """An injected failure at each switch step leaves the connection on BoringSSL, intact.
+    """An injected failure at each switch step leaves the connection on BoringSSL, intact, and copying DATA under
+    write_data_by_reference 2.
 
     :param ats_factory: Proxy factory.
     :param services: Origin factory.
@@ -194,24 +222,26 @@ def test_ktls_fallback_fault(
     :param counter: Fallback metric the fault increments.
     :param deferred: switch_deferred per connection: fault 3 blocks at the handshake's end and at the first write, then gives up.
     """
-    ats = start_ktls_ats(ats_factory, services, {}, fault=fault)
+    ats = start_ktls_ats(ats_factory, services, {BY_REFERENCE: 2}, fault=fault)
     skip_without_test_fault(ats)
     connections = fetch_all(ats, curl, "--tlsv1.3 --http2")
     assert metric(ats, "tx_switched") == 0
     assert metric(ats, counter) == connections
     assert metric(ats, "switch_deferred") == deferred * connections
+    assert metric(ats, BY_REFERENCE_SESSIONS) == 0
     if fault == 5:
         # ENOENT means the module went away: later connections fall back without trying.
         assert metric(ats, "cap.ulp") == 0
     assert_clean(ats)
 
 
-@pytest.mark.parametrize("protocol", ("--http1.1", "--http2"))
-@pytest.mark.parametrize("by_reference", (0, 1))
+@pytest.mark.parametrize(("protocol", "by_reference"), BY_REFERENCE_CASES)
 def test_ktls_deferred_switch(
     ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, protocol: str, by_reference: int
 ) -> None:
-    """A switch deferred once by a blocked flush (test_fault 4) succeeds at the next write, with bodies intact.
+    """A switch deferred once by a blocked flush (test_fault 4) succeeds at the next write, with bodies intact; under
+    write_data_by_reference 2, DATA goes by reference only after it, a sanity check: the deferral may clear at the session's
+    first write, before any DATA, so Catch2 covers DATA while the switch is pending.
 
     :param ats_factory: Proxy factory.
     :param services: Origin factory.
@@ -219,17 +249,29 @@ def test_ktls_deferred_switch(
     :param protocol: curl protocol flag.
     :param by_reference: proxy.config.http2.write_data_by_reference.
     """
-    ats = start_ktls_ats(ats_factory, services, {"proxy.config.http2.write_data_by_reference": by_reference}, fault=4)
+    ats = start_ktls_ats(ats_factory, services, {BY_REFERENCE: by_reference, H2_WATER_MARK: WATER_MARK}, fault=4)
     skip_without_test_fault(ats)
     connections = fetch_all(ats, curl, f"--tlsv1.3 {protocol}")
     assert metric(ats, "tx_switched") == connections
     assert metric(ats, "switch_deferred") == connections
     assert metric(ats, "fallback_flush") == 0
-    sessions = metric(ats, BY_REFERENCE_SESSIONS)
-    if protocol == "--http2" and by_reference:
-        assert sessions == REFERENCING, f"{sessions} of {REFERENCING} sessions wrote DATA by reference"
+    if by_reference != 2:
+        assert_by_reference_sessions(ats, protocol, by_reference, connections)
     else:
-        assert sessions == 0
+        # Mode 2 copies until the switch, at the first write pass. Up to the water mark and one frame go into the write buffer
+        # before that pass, so a longer body has DATA after it.
+        spanning = 2 * sum(1 for length in OBJECTS.values() if length > WATER_MARK + FRAME)
+        sessions = metric(ats, BY_REFERENCE_SESSIONS)
+        assert spanning <= sessions <= REFERENCING, f"{sessions} of {REFERENCING} sessions by reference; {close_counters(ats)}"
+        # A sanity check, as connections run one at a time: each by-reference line follows its own connection's switch line.
+        switches = written = 0
+        for line in debug_lines(ats, f"{SWITCHED}|{WROTE_BY_REFERENCE}"):
+            if re.search(SWITCHED, line):
+                switches += 1
+            else:
+                written += 1
+                assert written <= switches, f"DATA by reference before its connection switched: {line}"
+        assert written == sessions
     assert_clean(ats)
 
 
@@ -269,7 +311,8 @@ def test_ktls_close_during_deferred_switch(ats_factory: ATSFactory, services: Se
 def test_ktls_fallback_negotiated(
     ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, options: str, counter: str
 ) -> None:
-    """TLS 1.2 and a cipher outside proxy.config.ssl.ktls.ciphers stay on BoringSSL.
+    """TLS 1.2 and a cipher outside proxy.config.ssl.ktls.ciphers stay on BoringSSL, copying DATA under
+    write_data_by_reference 2.
 
     :param ats_factory: Proxy factory.
     :param services: Origin factory.
@@ -277,10 +320,13 @@ def test_ktls_fallback_negotiated(
     :param options: curl TLS options.
     :param counter: Fallback metric expected.
     """
-    ats = start_ktls_ats(ats_factory, services, {"proxy.config.ssl.ktls.ciphers": "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384"})
-    connections = fetch_all(ats, curl, options)
+    ats = start_ktls_ats(
+        ats_factory, services, {"proxy.config.ssl.ktls.ciphers": "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384", BY_REFERENCE: 2}
+    )
+    connections = fetch_all(ats, curl, f"{options} --http2")
     assert metric(ats, "tx_switched") == 0
     assert metric(ats, counter) == connections
+    assert metric(ats, BY_REFERENCE_SESSIONS) == 0
     assert_clean(ats)
 
 
@@ -368,16 +414,20 @@ def test_ktls_fallback_early_data(ats_factory: ATSFactory, services: ServiceFact
 
 
 def test_ktls_recycled_vc(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
-    """On one net thread, VCs that ran kTLS are reused by userspace TLS connections, and the reverse, intact.
+    """On one net thread, VCs that ran kTLS are reused by userspace TLS connections, and the reverse, intact; under
+    write_data_by_reference 2 only the switched HTTP/2 sessions write DATA by reference.
 
     :param ats_factory: Proxy factory.
     :param services: Origin factory.
     :param curl: Transport-aware client.
     """
     ats = start_ktls_ats(
-        ats_factory, services, {"proxy.config.exec_thread.autoconfig.enabled": 0, "proxy.config.exec_thread.limit": 1}
+        ats_factory,
+        services,
+        {"proxy.config.exec_thread.autoconfig.enabled": 0, "proxy.config.exec_thread.limit": 1, BY_REFERENCE: 2},
     )
-    switched = fetch_all(ats, curl, "--tlsv1.3 --http2") + fetch_all(ats, curl, "--tlsv1.3 --http1.1")
+    switched_h2 = fetch_all(ats, curl, "--tlsv1.3 --http2")
+    switched = switched_h2 + fetch_all(ats, curl, "--tlsv1.3 --http1.1")
     close_notify = metric(ats, "close_notify_sent")
     deferred = metric(ats, "close_drain_deferred")
     flushes = metric(ats, "record_flush")
@@ -386,7 +436,71 @@ def test_ktls_recycled_vc(ats_factory: ATSFactory, services: ServiceFactory, cur
     assert metric(ats, "close_notify_sent") == close_notify, close_counters(ats)
     assert metric(ats, "close_drain_deferred") == deferred, close_counters(ats)
     assert metric(ats, "record_flush") == flushes, close_counters(ats)
-    switched += fetch_all(ats, curl, "--tlsv1.3 --http2")
+    again = fetch_all(ats, curl, "--tlsv1.3 --http2")
+    switched += again
+    switched_h2 += again
     assert metric(ats, "tx_switched") == switched
     assert metric(ats, "fallback_version") == userspace
+    assert_by_reference_sessions(ats, "--http2", 2, switched_h2)
+    assert_clean(ats)
+
+
+def test_ktls_flip_by_reference(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
+    """write_data_by_reference flipped 0 to 2 to 0 between fetches on one switched HTTP/2 connection: bodies arrive intact, and
+    the session counts once, at its first DATA frame by reference. A live change reaches only transactions that start after
+    HttpConfig reloads, so each flip waits until a fresh switched connection writes in the new mode.
+
+    :param ats_factory: Proxy factory.
+    :param services: Origin and client factory.
+    :param curl: Transport-aware client, for the probe connections.
+    """
+    ats = start_ktls_ats(ats_factory, services, {BY_REFERENCE: 0, "proxy.config.config_update_interval_ms": CONFIG_UPDATE_MS})
+    large = f"get:/large={sha256_of(OBJECTS['/large'])}"
+    flips = (2, 0)
+    go = [ats.run_directory / f"flip-{mode}-{step}" for step, mode in enumerate(flips)]
+    client = services.process(
+        "flip-client",
+        [
+            sys.executable,
+            H2_FETCH_CLIENT,
+            str(ats.https_port),
+            "--tls",
+            "--authority",
+            HOST,
+            large,
+            f"wait:{go[0]}",
+            large,
+            f"wait:{go[1]}",
+            large,
+        ],
+    )
+    client.start()
+    probes = probe_sessions = 0  # Probe connections, and those of them that wrote DATA by reference
+    for step, mode in enumerate(flips):
+        client.wait_for_output("WAITING", count=step + 1, timeout=30)
+        assert metric(ats, "tx_switched") == 1 + probes, close_counters(ats)
+        # Mode 0 copied the first body; mode 2 referenced the second.
+        assert metric(ats, BY_REFERENCE_SESSIONS) - probe_sessions == step
+        flip = ats.traffic_ctl("config", "set", BY_REFERENCE, str(mode))
+        assert flip.returncode == 0, flip.output
+        deadline = time.monotonic() + MODE_WAIT_S
+        while True:
+            before = metric(ats, BY_REFERENCE_SESSIONS)
+            result = curl.run_for(
+                ats,
+                f"--insecure --silent --max-time 20 --tlsv1.3 --http2 -H 'Host: {HOST}' https://127.0.0.1:{ats.https_port}/large",
+            )
+            assert result.returncode == 0 and result.stdout == offset_body(OBJECTS["/large"]), result.output[-500:]
+            probes += 1
+            wrote = metric(ats, BY_REFERENCE_SESSIONS) > before
+            probe_sessions += wrote
+            if wrote == (mode == 2):
+                break
+            assert time.monotonic() < deadline, f"no new switched connection wrote in mode {mode}"
+        go[step].touch()
+    result = client.wait(timeout=60)
+    assert result.returncode == 0, result.output
+    assert result.stdout.count("ok /large") == 1 + len(flips), result.output
+    assert metric(ats, BY_REFERENCE_SESSIONS) - probe_sessions == 1
+    assert metric(ats, "tx_switched") == 1 + probes, close_counters(ats)
     assert_clean(ats)

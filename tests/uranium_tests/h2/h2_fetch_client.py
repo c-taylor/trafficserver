@@ -45,7 +45,7 @@ STALL_S = 0.5  # Time spent not reading, so ATS's socket and write buffer fill
 
 
 class Client:
-    def __init__(self, port: int, use_tls: bool, rcvbuf: int) -> None:
+    def __init__(self, port: int, use_tls: bool, rcvbuf: int, authority: str) -> None:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         if rcvbuf:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
@@ -57,10 +57,11 @@ class Client:
             context.check_hostname = False
             context.verify_mode = ssl.CERT_NONE
             context.set_alpn_protocols(["h2"])
-            sock = context.wrap_socket(sock, server_hostname="byref.example")
+            sock = context.wrap_socket(sock, server_hostname=authority)
             assert sock.selected_alpn_protocol() == "h2", f"ALPN selected {sock.selected_alpn_protocol()}"
             self.scheme = "https"
         self.sock = sock
+        self.authority = authority
         self.conn = H2Connection(config=H2Configuration(client_side=True, header_encoding="utf-8"))
         self.conn.initiate_connection()
         self.conn.update_settings({SettingCodes.INITIAL_WINDOW_SIZE: WINDOW})
@@ -78,7 +79,7 @@ class Client:
         stream_id = self.conn.get_next_available_stream_id()
         self.conn.send_headers(
             stream_id,
-            [(":method", "GET"), (":scheme", self.scheme), (":authority", "byref.example"), (":path", path)],
+            [(":method", "GET"), (":scheme", self.scheme), (":authority", self.authority), (":path", path)],
             end_stream=True,
         )
         self.bodies[stream_id] = bytearray()
@@ -160,8 +161,9 @@ def main() -> None:
     parser.add_argument("--tls", action="store_true")
     parser.add_argument("--rcvbuf", type=int, default=0, help="client SO_RCVBUF, small to make ATS queue frames")
     parser.add_argument("--hold-file", type=Path, help="hold: resume reading once this exists")
+    parser.add_argument("--authority", default="byref.example", help="request :authority and TLS server name")
     args = parser.parse_args()
-    client = Client(args.port, args.tls, args.rcvbuf)
+    client = Client(args.port, args.tls, args.rcvbuf, args.authority)
     for step in args.steps:
         kind, _, arg = step.partition(":")
         if kind == "par" or kind == "get":

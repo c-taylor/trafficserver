@@ -94,10 +94,12 @@ def metric(ats: ATS, name: str) -> int:
 
 
 MSG_MORE_CASES = ((1, -1), (1, 0), (1, 4096), (0, 0))  # (write_msg_more, max_record_size)
-# proxy.config.http2.write_data_by_reference matters to HTTP/2 only.
-TRANSFER_CASES = [("--http1.1", *case, 0) for case in MSG_MORE_CASES] + [
-    ("--http2", *case, ref) for ref in (0, 1) for case in MSG_MORE_CASES
-]
+# proxy.config.http2.write_data_by_reference matters to HTTP/2 only; under userspace TLS 2 copies, as 0 does.
+TRANSFER_CASES = (
+    [("--http1.1", *case, 0) for case in MSG_MORE_CASES]
+    + [("--http2", *case, ref) for ref in (0, 1) for case in MSG_MORE_CASES]
+    + [("--http2", 1, 0, 2)]
+)
 
 
 @pytest.mark.parametrize(("protocol", "write_msg_more", "max_record_size", "by_reference"), TRANSFER_CASES)
@@ -176,7 +178,8 @@ def test_tls_write_msg_more(
             assert not resized, resized[:5]
     assert len(debug_lines(ats, CORK_BIO)) == (connections if write_msg_more else 0)
     expected = 0
-    if protocol == "--http2" and by_reference:
+    # Mode 2 copies over userspace TLS.
+    if protocol == "--http2" and by_reference == 1:
         # A body under the by-reference minimum payload, which each session logs, is copied: its two sessions do not count.
         minimum = int(re.search(r"min_payload=(\d+)", wait_for_debug_lines(ats, MIN_PAYLOAD, 1)[-1]).group(1))
         expected = sum(2 for length in objects.values() if length >= minimum)
