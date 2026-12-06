@@ -5398,9 +5398,10 @@ SSL Termination
    ``-DENABLE_ATS_KTLS=OFF``. With any other TLS library the setting is ignored
    with an error.
 
-   Under BoringSSL, |TS| probes the kernel only once this setting enables kernel
-   TLS, at start-up or by a reload, and again each time it does so after being
-   off; until then the ``proxy.process.ssl.ktls.cap`` gauges read ``0``, and
+   Under BoringSSL, |TS| probes the kernel only once this setting, or a
+   :file:`sni.yaml` name with ``ktls: true``, enables kernel TLS, at start-up or
+   by a reload, and again each time kernel TLS is enabled after being off; until
+   then the ``proxy.process.ssl.ktls.cap`` gauges read ``0``, and
    ``proxy.process.ssl.ktls.cap.probed`` tells that apart from a failed probe.
    If the kernel has no ``tls`` module, or accepts no cipher of
    :ts:cv:`proxy.config.ssl.ktls.ciphers`, |TS| logs the probed capabilities and
@@ -5424,7 +5425,8 @@ SSL Termination
    ``proxy.process.ssl.ktls.close_forced``. |TS| sends close_notify itself, as a
    kernel control record.
 
-   Whenever kernel TLS is enabled, at start-up or by a reload, |TS| warns if
+   Whenever kernel TLS is enabled, by this setting or a :file:`sni.yaml` name
+   with ``ktls: true``, at start-up or by a reload, |TS| warns if
    :ts:cv:`proxy.config.ssl.max_record_size` is not ``0``, or if
    :ts:cv:`proxy.config.ssl.ktls.ciphers` names no usable suite.
 
@@ -5433,6 +5435,10 @@ SSL Termination
    switched. |TS| logs ``kTLS for new connections:`` with the new mode. Under
    OpenSSL a reload sets or clears ``SSL_OP_ENABLE_KTLS`` on the TLS contexts it
    builds.
+
+   The ``ktls`` key in :file:`sni.yaml` overrides this setting per server name,
+   either way. |TS| logs ``kTLS for sni.yaml ktls: true names:`` with the mode
+   those names get, as a warning when it is off.
 
    ===== ======================================================================
    Value Description
@@ -5521,8 +5527,12 @@ SSL Termination
    |TS| warns that the setting has no effect. Ignored while
    :ts:cv:`proxy.config.ssl.ktls.enabled` is set with OpenSSL, whose
    kernel TLS writes through the library's own socket BIO, and on Unix domain
-   sockets. Under BoringSSL it applies to connections that stay on BoringSSL,
-   and stops applying when a connection moves to kernel TLS, where
+   sockets. With OpenSSL the write BIO is chosen before the server name is
+   known, so a :file:`sni.yaml` ``ktls`` does not change corking: while
+   :ts:cv:`proxy.config.ssl.ktls.enabled` is set, names with ``ktls: false`` are
+   not corked either, and while this setting corks, names with ``ktls: true``
+   stay in userspace TLS. Under BoringSSL it applies to connections that stay
+   on BoringSSL, and stops applying when a connection moves to kernel TLS, where
    :ts:cv:`proxy.config.ssl.ktls.cork` governs instead. Linux only: elsewhere
    |TS| warns and ignores it. With OpenSSL, the connections it corks do not
    take the kernel TLS that an OpenSSL system configuration

@@ -28,6 +28,7 @@
 
 #include "SNIActionPerformer.h"
 
+#include "BIO_fastopen.h"
 #include "P_SSLNetVConnection.h"
 #include "P_SSLUtils.h"
 #include "iocore/net/TLSTunnelSupport.h"
@@ -111,6 +112,24 @@ HTTP2BufferWaterMark::SNIAction(SSL &ssl, const Context & /* ctx ATS_UNUSED */) 
   if (auto snis = TLSSNISupport::getInstance(&ssl)) {
     snis->hints_from_sni.http2_buffer_water_mark = value;
   }
+  return SSL_TLSEXT_ERR_OK;
+}
+
+int
+KTLSEnabled::SNIAction(SSL &ssl, const Context & /* ctx ATS_UNUSED */) const
+{
+  if (auto snis = TLSSNISupport::getInstance(&ssl)) {
+    snis->hints_from_sni.ktls = enabled;
+  }
+#ifdef SSL_OP_ENABLE_KTLS
+  // OpenSSL reads the option as it installs the traffic keys, after this; only its own socket BIO carries library kTLS.
+  if (!enabled) {
+    SSL_clear_options(&ssl, SSL_OP_ENABLE_KTLS);
+  } else if (const BIO *wbio = SSL_get_wbio(&ssl);
+             wbio != nullptr && BIO_method_type(wbio) == BIO_TYPE_SOCKET && !BIO_is_fastopen(wbio)) {
+    SSL_set_options(&ssl, SSL_OP_ENABLE_KTLS);
+  }
+#endif
   return SSL_TLSEXT_ERR_OK;
 }
 

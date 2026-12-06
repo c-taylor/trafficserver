@@ -59,6 +59,7 @@ namespace ktls
 {
 // Defined in ktls/Kernel.h.
 enum class Mode : uint8_t;
+struct Policy;
 } // namespace ktls
 
 /////////////////////////////////////////////////////////////
@@ -148,8 +149,8 @@ struct SSLConfigParams : public ConfigInfo {
   static bool ssl_ktls_enabled;
   // Who runs kTLS on new connections: the TLS library (OpenSSL), ATS (BoringSSL TX), or nobody.
   using KTLSMode = ktls::Mode;
-  // Read by net threads without the config lock.
-  static std::atomic<KTLSMode> ktls_mode;
+  // Who can run kTLS, and whether connections without an sni.yaml ktls do; read by net threads without the config lock.
+  static std::atomic<ktls::Policy> ktls_policy;
   // ktls::Cipher set from proxy.config.ssl.ktls.ciphers, written once at start-up.
   static uint8_t ktls_ciphers;
 #ifdef DEBUG
@@ -284,6 +285,10 @@ struct SSLConfigParams : public ConfigInfo {
   void SSLConfigInit(swoc::IPRangeSet *global);
   void SetServerPolicy(const char *);
   void SetServerPolicyProperties(const char *);
+
+  // After an SSL load (@a enabled: proxy.config.ssl.ktls.enabled) or an sni.yaml load (@a sni_wanted: a name sets ktls: true):
+  // probe the kernel if kTLS became wanted, store ktls_policy, and log.
+  static void update_ktls(ConfigContext &ctx, std::optional<bool> enabled, std::optional<bool> sni_wanted);
 
 private:
   // c_str() of string passed to in-progess call to updateCTX().

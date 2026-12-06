@@ -88,7 +88,7 @@ bool               SSLConfigParams::ssl_ktls_enabled                 = false;
 uint8_t            SSLConfigParams::ktls_ciphers                     = 0;
 std::atomic<bool>  SSLConfigParams::ssl_write_msg_more{false};
 
-std::atomic<SSLConfigParams::KTLSMode> SSLConfigParams::ktls_mode{SSLConfigParams::KTLSMode::NONE};
+std::atomic<ktls::Policy> SSLConfigParams::ktls_policy{ktls::Policy{}};
 #ifdef DEBUG
 int SSLConfigParams::ktls_test_fault = 0;
 #endif
@@ -157,6 +157,18 @@ write_msg_more_updated(const char *, RecDataT, RecData data, void *)
   }
   return REC_ERR_OKAY;
 }
+
+#ifdef SSL_OP_ENABLE_KTLS
+constexpr bool KTLS_LIBRARY = true;
+#else
+constexpr bool KTLS_LIBRARY = false;
+#endif
+
+// SSLConfigParams::update_ktls() state, under ktls_update_mutex.
+std::mutex      ktls_update_mutex;
+ktls::LoadState ktls_load_state;
+// Names in proxy.config.ssl.ktls.ciphers that are no kTLS cipher, written once before the first update_ktls().
+std::vector<std::string> ktls_unknown_ciphers;
 
 } // end anonymous namespace
 
@@ -704,20 +716,12 @@ SSLConfigParams::initialize(ConfigContext ctx)
   }
 
   ssl_ktls_enabled = RecGetRecordInt("proxy.config.ssl.ktls.enabled").value_or(0);
-#ifdef SSL_OP_ENABLE_KTLS
-  constexpr bool library_ktls = true;
-#else
-  constexpr bool library_ktls = false;
-#endif
-  if (ssl_ktls_enabled && !library_ktls && !TS_HAS_ATS_KTLS) {
+  if (ssl_ktls_enabled && !KTLS_LIBRARY && !TS_HAS_ATS_KTLS) {
     CfgLoadLog(ctx, DL_Error, "kTLS configured but not supported by the TLS library; ignoring");
     ssl_ktls_enabled = false;
   }
-  // Probed only once kTLS is enabled, and again when it is enabled after being off.
-  ktls::startup(ssl_ktls_enabled);
   // Restart-only records, read once.
-  static std::once_flag           ktls_records_once;
-  static std::vector<std::string> ktls_unknown_ciphers;
+  static std::once_flag ktls_records_once;
   std::call_once(ktls_records_once, [] {
     const std::string             cipher_list = RecGetRecordStringAlloc("proxy.config.ssl.ktls.ciphers").value_or("");
     std::vector<std::string_view> unknown;
@@ -727,36 +731,7 @@ SSLConfigParams::initialize(ConfigContext ctx)
     ktls_test_fault = RecGetRecordInt("proxy.config.ssl.ktls.test_fault").value_or(0);
 #endif
   });
-  const ktls::Caps caps = ktls::caps();
-  // New connections read the mode as they start; existing ones keep theirs. One store, so none sees a passing NONE.
-  const KTLSMode mode     = ktls::mode_for(ssl_ktls_enabled, library_ktls, TS_HAS_ATS_KTLS, caps, ktls_ciphers);
-  const KTLSMode previous = ktls_mode.exchange(mode);
-  if (mode != previous) {
-    CfgLoadLog(ctx, DL_Note, "kTLS for new connections: %s",
-               mode == KTLSMode::ATS     ? "ATS" :
-               mode == KTLSMode::LIBRARY ? "TLS library" :
-                                           "off");
-  }
-  // ATS-managed kTLS settings warn once per enable, the initial start included.
-  static bool ats_ktls_was_wanted = false;
-  const bool  ats_ktls_wanted     = ssl_ktls_enabled && !library_ktls;
-  if (ats_ktls_wanted && !ats_ktls_was_wanted) {
-    for (const std::string &name : ktls_unknown_ciphers) {
-      CfgLoadLog(ctx, DL_Warning, "proxy.config.ssl.ktls.ciphers: unknown cipher '%s' ignored", name.c_str());
-    }
-    if (ktls_ciphers == 0) {
-      CfgLoadLog(ctx, DL_Warning, "proxy.config.ssl.ktls.ciphers names no kTLS cipher; Connections stay on BoringSSL");
-    } else if (caps.ulp && (caps.cipher_set() & ktls_ciphers) == 0) {
-      CfgLoadLog(ctx, DL_Warning,
-                 "proxy.config.ssl.ktls.ciphers names no cipher the kernel accepts; Connections stay on BoringSSL");
-    }
-    if (ssl_maxrecord != 0) {
-      CfgLoadLog(ctx, DL_Warning, "kTLS needs proxy.config.ssl.max_record_size 0, not %d; Connections stay on BoringSSL",
-                 ssl_maxrecord);
-    }
-  }
-  ats_ktls_was_wanted = ats_ktls_wanted;
-  const bool cork     = RecGetRecordInt("proxy.config.ssl.ktls.cork").value_or(KTLS_CORK_DEFAULT) != 0;
+  const bool cork = RecGetRecordInt("proxy.config.ssl.ktls.cork").value_or(KTLS_CORK_DEFAULT) != 0;
   ktls_cork.store(cork, std::memory_order_relaxed);
   Dbg(dbg_ctl_ssl_load, "proxy.config.ssl.ktls.cork=%d for new kTLS connections", cork);
   ktls_close_drain_timeout.store(
@@ -766,6 +741,7 @@ SSLConfigParams::initialize(ConfigContext ctx)
   if (const char *ignored = apply_write_msg_more(RecGetRecordInt(WRITE_MSG_MORE).value_or(0)); ignored != nullptr) {
     CfgLoadLog(ctx, DL_Warning, "%s", ignored);
   }
+  update_ktls(ctx, ssl_ktls_enabled, std::nullopt);
 
   ssl_allow_client_renegotiation = RecGetRecordInt("proxy.config.ssl.allow_client_renegotiation").value_or(0);
 
@@ -784,6 +760,67 @@ SSLConfigParams::initialize(ConfigContext ctx)
   } else {
     SSLError("Can't initialize the SSL client, HTTPS in remap rules will not function");
     ctx.log(DL_Warning, "Can't initialize the SSL client, HTTPS in remap rules will not function");
+  }
+}
+
+void
+SSLConfigParams::update_ktls(ConfigContext &ctx, std::optional<bool> enabled, std::optional<bool> sni_wanted)
+{
+  std::lock_guard<std::mutex> lock(ktls_update_mutex);
+  const ktls::LoadStep        step = ktls::on_load(ktls_load_state, enabled, sni_wanted, KTLS_LIBRARY, TS_HAS_ATS_KTLS);
+  if (step.probe.has_value()) {
+    // Probed once kTLS is wanted, by the record or an sni.yaml name, and again each time it is wanted after not being.
+    ktls::startup(*step.probe);
+  }
+  const ktls::Caps caps = ktls::caps();
+  // New connections read the policy as they start; existing ones keep theirs. One store, so none sees a passing NONE.
+  const ktls::Policy policy   = ktls::policy_for(ktls_load_state.enabled, KTLS_LIBRARY, TS_HAS_ATS_KTLS, caps, ktls_ciphers);
+  const KTLSMode     mode     = policy.default_mode();
+  const KTLSMode     previous = ktls_policy.exchange(policy).default_mode();
+  if (mode != previous) {
+    CfgLoadLog(ctx, DL_Note, "kTLS for new connections: %s",
+               mode == KTLSMode::ATS     ? "ATS" :
+               mode == KTLSMode::LIBRARY ? "TLS library" :
+                                           "off");
+  }
+  // ATS-managed kTLS settings warn once each time the record or an sni.yaml name comes to want it, the initial start included.
+  if (step.warn_settings) {
+    for (const std::string &name : ktls_unknown_ciphers) {
+      CfgLoadLog(ctx, DL_Warning, "proxy.config.ssl.ktls.ciphers: unknown cipher '%s' ignored", name.c_str());
+    }
+    if (ktls_ciphers == 0) {
+      CfgLoadLog(ctx, DL_Warning, "proxy.config.ssl.ktls.ciphers names no kTLS cipher; Connections stay on BoringSSL");
+    } else if (caps.ulp && (caps.cipher_set() & ktls_ciphers) == 0) {
+      CfgLoadLog(ctx, DL_Warning,
+                 "proxy.config.ssl.ktls.ciphers names no cipher the kernel accepts; Connections stay on BoringSSL");
+    }
+    if (ssl_maxrecord != 0) {
+      CfgLoadLog(ctx, DL_Warning, "kTLS needs proxy.config.ssl.max_record_size 0, not %d; Connections stay on BoringSSL",
+                 ssl_maxrecord);
+    }
+  }
+  const ktls::NamedMode named = ktls::named_mode(policy, ktls_load_state.sni_wanted.value_or(false), KTLS_LIBRARY, TS_HAS_ATS_KTLS,
+                                                 ssl_write_msg_more.load(std::memory_order_relaxed));
+  if (ktls::note_named(ktls_load_state, named)) {
+    switch (named) {
+    case ktls::NamedMode::ATS:
+      CfgLoadLog(ctx, DL_Note, "kTLS for sni.yaml ktls: true names: ATS");
+      break;
+    case ktls::NamedMode::LIBRARY:
+      CfgLoadLog(ctx, DL_Note, "kTLS for sni.yaml ktls: true names: TLS library");
+      break;
+    case ktls::NamedMode::UNSUPPORTED:
+      CfgLoadLog(ctx, DL_Warning, "kTLS for sni.yaml ktls: true names: off; Not supported by the TLS library");
+      break;
+    case ktls::NamedMode::KERNEL:
+      CfgLoadLog(ctx, DL_Warning, "kTLS for sni.yaml ktls: true names: off; The kernel cannot run proxy.config.ssl.ktls.ciphers");
+      break;
+    case ktls::NamedMode::CORKED:
+      CfgLoadLog(ctx, DL_Warning, "kTLS for sni.yaml ktls: true names: off while proxy.config.ssl.server.write_msg_more is set");
+      break;
+    case ktls::NamedMode::UNUSED:
+      break;
+    }
   }
 }
 
