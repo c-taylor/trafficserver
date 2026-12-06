@@ -75,8 +75,10 @@ Configuration
   inbound TLS 1.3 connections to the kernel after the handshake on BoringSSL
   builds for Linux, and is reloadable. Added
   :ts:cv:`proxy.config.ssl.ktls.ciphers` to choose the cipher suites that move,
-  and, in Debug builds, :ts:cv:`proxy.config.ssl.ktls.test_fault`. The CMake
-  option ``ENABLE_ATS_KTLS`` (default ``ON``) builds it.
+  :ts:cv:`proxy.config.ssl.ktls.close_drain_timeout` to bound how long a closed
+  connection's socket is held while the kernel sends its last records, and, in
+  Debug builds, :ts:cv:`proxy.config.ssl.ktls.test_fault`. The CMake option
+  ``ENABLE_ATS_KTLS`` (default ``ON``) builds it.
 * :file:`ip_allow.yaml` denies inbound ``CONNECT`` from every client address
   except ``127.0.0.1`` and ``::1`` by default. See
   :ref:`allowing CONNECT from client networks <ip-allow-forward-proxy-connect>`.
@@ -103,8 +105,8 @@ Metrics
 * Added :ts:stat:`proxy.process.net.inactivity_cop_pass_max_us`.
 * Added the ``proxy.process.ssl.ktls`` metrics for kernel TLS under BoringSSL:
   switches per cipher, live connections, fallbacks by reason, peer KeyUpdates,
-  forced closes, close_notify, and the ``cap`` gauges of the kernel's probed
-  capabilities. See :ref:`admin-stats-ssl-ktls`.
+  forced closes, close_notify, sockets held at close, and the ``cap`` gauges of
+  the kernel's probed capabilities. See :ref:`admin-stats-ssl-ktls`.
 
 Performance
 -----------

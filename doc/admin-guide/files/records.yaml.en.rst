@@ -5461,6 +5461,37 @@ SSL Termination
    ``ENOENT`` (module unavailable) and ``ENOTCONN``. ``0`` (default) injects
    nothing.
 
+.. ts:cv:: CONFIG proxy.config.ssl.ktls.close_drain_timeout INT 1000
+   :reloadable:
+   :units: milliseconds
+
+   With BoringSSL kernel TLS, ``close()`` frees records the kernel has accepted
+   but not yet handed to TCP, which it cannot do while TCP's send buffer is
+   full, nor for a moment after an acknowledgement makes room. |TS| therefore
+   holds a closed connection's socket while TCP has bytes that are not yet
+   acknowledged, or while close_notify is still pending; once TCP's queue is
+   empty, ``close()`` hands TCP whatever the kernel still holds. |TS| closes
+   the socket as soon as TCP has had everything acknowledged, once the peer has
+   reset the connection, or after this timeout, counted in
+   ``proxy.process.ssl.ktls.close_drain_timeout_unsent`` or
+   ``proxy.process.ssl.ktls.close_drain_timeout_unacked``. A socket whose bytes
+   have all been acknowledged closes at once.
+   ``proxy.process.ssl.ktls.close_drain_held`` shows how many it holds. A held
+   socket that makes no progress is checked less often, down to every 100 ms.
+
+   A held socket still counts in ``proxy.process.net.connections_currently_open``,
+   and so against :ts:cv:`proxy.config.net.connections_throttle`, and against
+   its client's :ts:cv:`proxy.config.net.per_client.max_connections_in`, until
+   |TS| closes it. Each thread holds at most a quarter of
+   :ts:cv:`proxy.config.net.connections_throttle` (or of the file descriptor
+   limit when that is ``0``) divided by the number of net threads, and at least
+   one; beyond that the oldest held socket is closed, counted in
+   ``proxy.process.ssl.ktls.close_drain_overflow``.
+
+   ``0`` holds nothing: sockets close at once and
+   ``proxy.process.ssl.ktls.close_drain_deferred`` does not count them. A change
+   reloads the SSL configuration and applies to sockets closed afterwards.
+
 .. ts:cv:: CONFIG proxy.config.ssl.server.write_msg_more INT 0
    :reloadable:
 

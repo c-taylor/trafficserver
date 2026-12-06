@@ -309,6 +309,18 @@ protected:
   virtual CorkMode _cork_mode();
   // Latch proxy.config.net.write_msg_more as the connection starts, so a reload never changes a live connection.
   void _latch_write_msg_more();
+  // The inbound connection tracking group, if any, for a holder of the socket that releases it later.
+  std::shared_ptr<ConnectionTracker::Group>
+  _inbound_tracking() const
+  {
+    return conn_track_group;
+  }
+  // Forget the inbound connection tracking unreleased, once a holder of the socket has taken it.
+  void
+  _forget_inbound_tracking()
+  {
+    conn_track_group.reset();
+  }
 
   // proxy.config.net.write_msg_more as latched; never on Unix domain sockets.
   bool _plain_msg_more = false;

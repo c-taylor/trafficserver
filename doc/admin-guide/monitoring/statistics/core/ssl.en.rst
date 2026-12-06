@@ -662,13 +662,48 @@ to the kernel itself: BoringSSL on Linux, in a build not configured with
    :type: counter
 
    Kernel TLS connections whose close_notify found the socket full, counted
-   once per connection.
+   once per connection. The close drainer retries the alert while it holds the
+   socket, and counts it in ``proxy.process.ssl.ktls.close_notify_sent`` once
+   sent.
 
 .. ts:stat:: global proxy.process.ssl.ktls.close_with_queue integer
    :type: counter
 
    Kernel TLS connections that sent or queued close_notify while TCP held bytes
    it had not sent, counted once per connection.
+
+.. ts:stat:: global proxy.process.ssl.ktls.close_drain_deferred integer
+   :type: counter
+
+   Closed kernel TLS connections whose socket was held until TCP had its bytes
+   acknowledged. Not counted while
+   :ts:cv:`proxy.config.ssl.ktls.close_drain_timeout` is ``0``.
+
+.. ts:stat:: global proxy.process.ssl.ktls.close_drain_timeout_unsent integer
+   :type: counter
+
+   Held sockets closed at :ts:cv:`proxy.config.ssl.ktls.close_drain_timeout`
+   with bytes TCP had not yet sent, so possibly with records lost.
+
+.. ts:stat:: global proxy.process.ssl.ktls.close_drain_timeout_unacked integer
+   :type: counter
+
+   Held sockets closed at :ts:cv:`proxy.config.ssl.ktls.close_drain_timeout`
+   once TCP had sent everything it held but not had it all acknowledged, so a
+   record may still have been in the kernel TLS queue.
+
+.. ts:stat:: global proxy.process.ssl.ktls.close_drain_overflow integer
+   :type: counter
+
+   Held sockets closed early, oldest first, to make room for a newly closed one
+   when their thread held its limit (see
+   :ts:cv:`proxy.config.ssl.ktls.close_drain_timeout`).
+
+.. ts:stat:: global proxy.process.ssl.ktls.close_drain_held integer
+   :type: gauge
+
+   Closed kernel TLS sockets the close drainer holds now, across all threads.
+   They still count in ``proxy.process.net.connections_currently_open``.
 
 .. ts:stat:: global proxy.process.ssl.ktls.cap.ulp integer
    :type: gauge
