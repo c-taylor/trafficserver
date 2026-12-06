@@ -453,6 +453,8 @@ private:
 
   // ATS-managed kTLS TX.
   ktls::ConnState _ktls;
+  // proxy.config.ssl.ktls.cork, latched at the switch so a reload changes new connections only.
+  bool _ktls_cork = false;
 
   // Move TX to the kernel after the handshake, or leave the connection on BoringSSL.
   void _ktls_try_enable_tx();

@@ -22,6 +22,7 @@
  */
 
 #include "Kernel.h"
+#include "Send.h"
 
 #include "tscore/Diags.h"
 #include "tscore/ink_platform.h"
@@ -525,9 +526,36 @@ set_tx(int fd, const CryptoInfo &ci, size_t ci_len)
   return ::setsockopt(fd, SOL_TLS, TLS_TX, &ci, ci_len) == 0 ? 0 : errno;
 }
 
+int
+flush_record(int fd)
+{
+  return send_with_type(fd, RECORD_TYPE_APPLICATION_DATA, nullptr, 0, MSG_DONTWAIT | MSG_NOSIGNAL) >= 0 ? 0 : errno;
+}
+
+void
+push_open_record(int fd, bool cmsg_flush)
+{
+  if (cmsg_flush) {
+    // EAGAIN still closes the record: it is queued behind TCP.
+    if (int err = flush_record(fd); err == 0 || err == EAGAIN || err == EWOULDBLOCK) {
+      Metrics::Counter::increment(stats.record_flush);
+    }
+  }
+  Metrics::Counter::increment(stats.cork_tail_push);
+}
+
 Control
 send_control(int fd, uint8_t type, std::span<const uint8_t> body)
 {
+  // A full TCP fails the open record's push with EAGAIN, yet closes the record; a second flush then has nothing to push.
+  int err = flush_record(fd);
+  if (err != 0) {
+    err = flush_record(fd);
+  }
+  if (err == EAGAIN || err == EWOULDBLOCK) {
+    return Control::WOULD_BLOCK;
+  }
+  // Any other flush error: a kernel without cmsg flush never leaves a record open, so the alert still gets its own record.
   const ssize_t r = send_with_type(fd, type, body.data(), body.size(), MSG_DONTWAIT | MSG_NOSIGNAL);
   if (r == static_cast<ssize_t>(body.size())) {
     return Control::OK;
@@ -629,6 +657,8 @@ register_stats()
   stats.close_notify_sent           = C::createPtr("proxy.process.ssl.ktls.close_notify_sent");
   stats.close_notify_eagain         = C::createPtr("proxy.process.ssl.ktls.close_notify_eagain");
   stats.close_with_queue            = C::createPtr("proxy.process.ssl.ktls.close_with_queue");
+  stats.record_flush                = C::createPtr("proxy.process.ssl.ktls.record_flush");
+  stats.cork_tail_push              = C::createPtr("proxy.process.ssl.ktls.cork_tail_push");
   stats.close_drain_deferred        = C::createPtr("proxy.process.ssl.ktls.close_drain_deferred");
   stats.close_drain_timeout_unsent  = C::createPtr("proxy.process.ssl.ktls.close_drain_timeout_unsent");
   stats.close_drain_timeout_unacked = C::createPtr("proxy.process.ssl.ktls.close_drain_timeout_unacked");
