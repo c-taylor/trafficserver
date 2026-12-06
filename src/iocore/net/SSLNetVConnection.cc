@@ -862,17 +862,16 @@ SSLNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf
       break;
     }
 
-    // Coalesce across blocks only when it fits one record; else write in place, capped to the block.
+    // Gather into gather_buf, or write in place capped to the block (TLSWriteSlice.h). Coalescing frame blocks gathers nearly
+    // every SSL_write of by-reference DATA, each of at most sizeof(gather_buf) bytes.
+    const TLSWriteSlice slice =
+      tls_write_slice(reader->block_read_avail(), l, static_cast<int64_t>(sizeof(gather_buf)), this->_coalesce_frame_blocks);
     const char *write_block;
-    int64_t     block_avail = reader->block_read_avail();
-
-    if (block_avail < l && l <= static_cast<int64_t>(sizeof(gather_buf))) {
+    l = slice.len;
+    if (slice.gather) {
       reader->memcpy(gather_buf, l, 0);
       write_block = gather_buf;
     } else {
-      if (l > block_avail) {
-        l = block_avail;
-      }
       write_block = reader->start();
     }
 
