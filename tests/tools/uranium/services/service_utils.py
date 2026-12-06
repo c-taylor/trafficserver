@@ -88,3 +88,82 @@ def wait_for_metric(ats: ATS, name: str, expected: int, timeout: float = 10) -> 
                 return value
         time.sleep(0.1)
     raise AssertionError(f"Expected metric {name} to reach {expected}, found {value}.\n{output}")
+
+
+def debug_records(tags: str) -> dict[str, object]:
+    """Records that write ATS debug lines for the given tags to traffic.out.
+
+    :param tags: Regular expression of debug tags, matched from the start of each tag.
+    """
+
+    return {"proxy.config.diags.debug.enabled": 1, "proxy.config.diags.debug.tags": tags}
+
+
+def debug_lines(ats: ATS, expression: str) -> list[str]:
+    """Return the lines of traffic.out that match a regular expression.
+
+    :param ats: Traffic Server instance started with :func:`debug_records`.
+    :param expression: Regular expression searched in each line.
+    """
+
+    if not ats.traffic_out.exists():
+        return []
+    pattern = re.compile(expression)
+    return [line for line in ats.traffic_out.read_text(errors="replace").splitlines() if pattern.search(line)]
+
+
+def wait_for_debug_lines(ats: ATS, expression: str, count: int, timeout: float = 10) -> list[str]:
+    """Wait until traffic.out has enough lines matching a regular expression, and return them.
+
+    :param ats: Traffic Server instance started with :func:`debug_records`.
+    :param expression: Regular expression searched in each line.
+    :param count: Minimum number of matching lines.
+    :param timeout: Maximum number of seconds to wait.
+    """
+
+    deadline = time.monotonic() + timeout
+    lines = debug_lines(ats, expression)
+    while len(lines) < count and time.monotonic() < deadline:
+        time.sleep(0.1)
+        lines = debug_lines(ats, expression)
+    if len(lines) < count:
+        raise AssertionError(f"Expected {count} lines matching {expression!r} in {ats.traffic_out}, found {len(lines)}.")
+    return lines
+
+
+def parse_record_description(text: str) -> dict[str, str]:
+    """Parse the fields of one record from ``traffic_ctl config describe`` output, keyed by title-case field name.
+
+    :param text: Output describing a single record.
+    """
+
+    fields = {}
+    for line in text.splitlines():
+        key, separator, value = line.partition(":")
+        if separator:
+            fields[key.strip().title()] = value.strip()
+    return fields
+
+
+def record_description(ats: ATS, name: str) -> dict[str, str]:
+    """Describe a record as the running ATS registered it.
+
+    :param ats: Traffic Server instance queried through traffic_ctl.
+    :param name: Fully qualified record name.
+    """
+
+    result = ats.traffic_ctl("config", "describe", name)
+    assert result.returncode == 0, result.output
+    fields = parse_record_description(result.stdout)
+    assert fields.get("Name") == name, result.output
+    return fields
+
+
+def record_default(ats: ATS, name: str) -> str:
+    """Return a record's default value as ATS registered it.
+
+    :param ats: Traffic Server instance queried through traffic_ctl.
+    :param name: Fully qualified record name.
+    """
+
+    return record_description(ats, name)["Default Value"]

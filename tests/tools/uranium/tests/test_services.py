@@ -129,7 +129,13 @@ def test_services_facade_reexports_focused_implementations() -> None:
         "VerifierClient": "tools.uranium.services.verifier",
         "VerifierServer": "tools.uranium.services.verifier",
         "assert_matches_gold": "tools.uranium.assertions",
+        "debug_lines": "tools.uranium.services.service_utils",
+        "debug_records": "tools.uranium.services.service_utils",
+        "parse_record_description": "tools.uranium.services.service_utils",
+        "record_default": "tools.uranium.services.service_utils",
+        "record_description": "tools.uranium.services.service_utils",
         "send_tcp": "tools.uranium.services.service_utils",
+        "wait_for_debug_lines": "tools.uranium.services.service_utils",
         "wait_for_file_lines": "tools.uranium.services.service_utils",
         "wait_for_metric": "tools.uranium.services.service_utils",
     }
@@ -137,6 +143,27 @@ def test_services_facade_reexports_focused_implementations() -> None:
     assert set(service_api.__all__) == set(implementations)
     for name, module_name in implementations.items():
         assert getattr(service_api, name) is getattr(import_module(module_name), name)
+
+
+def test_parse_record_description_reads_traffic_ctl_fields() -> None:
+    """Field names as traffic_ctl prints them, padded and in title case, or in lower case, and values containing a colon."""
+
+    fields = service_api.parse_record_description(
+        "Name            : proxy.config.ssl.ktls.enabled\n"
+        "Current Value   : 1\n"
+        "Default Value   : 0\n"
+        "Syntax Check    : [0-1]\n"
+        "raw stat block  : 0\n"
+        "Odd             : a:b\n"
+        "NOTE: using the environment variable TS_RUNROOT\n"
+    )
+
+    assert fields["Name"] == "proxy.config.ssl.ktls.enabled"
+    assert fields["Current Value"] == "1"
+    assert fields["Default Value"] == "0"
+    assert fields["Syntax Check"] == "[0-1]"
+    assert fields["Raw Stat Block"] == "0"
+    assert fields["Odd"] == "a:b"
 
 
 def test_procedural_sandbox_preserves_name_and_cleans_previous_run(tmp_path: Path) -> None:

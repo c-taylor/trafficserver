@@ -27,7 +27,17 @@ from .httpbin import HttpBinServer
 from .origin import OriginServer
 from .process_service import ProcessService
 from .service_factory import ServiceFactory
-from .service_utils import send_tcp, wait_for_file_lines, wait_for_metric
+from .service_utils import (
+    debug_lines,
+    debug_records,
+    parse_record_description,
+    record_default,
+    record_description,
+    send_tcp,
+    wait_for_debug_lines,
+    wait_for_file_lines,
+    wait_for_metric,
+)
 from .verifier import VerifierClient, VerifierServer
 
 __all__ = [
@@ -46,7 +56,13 @@ __all__ = [
     "VerifierClient",
     "VerifierServer",
     "assert_matches_gold",
+    "debug_lines",
+    "debug_records",
+    "parse_record_description",
+    "record_default",
+    "record_description",
     "send_tcp",
+    "wait_for_debug_lines",
     "wait_for_file_lines",
     "wait_for_metric",
 ]
