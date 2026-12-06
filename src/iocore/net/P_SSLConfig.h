@@ -158,6 +158,9 @@ struct SSLConfigParams : public ConfigInfo {
 #else
   static constexpr int ktls_test_fault = 0;
 #endif
+  static constexpr int KTLS_CLOSE_DRAIN_TIMEOUT_DEFAULT_MS = 1000;
+  // proxy.config.ssl.ktls.close_drain_timeout in milliseconds; read by net threads without the config lock.
+  static std::atomic<int> ktls_close_drain_timeout;
 
   static uint32_t server_max_early_data;
   static uint32_t server_recv_max_early_data;

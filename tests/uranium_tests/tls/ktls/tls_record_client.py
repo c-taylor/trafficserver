@@ -20,6 +20,7 @@ import hashlib
 import json
 import socket
 import ssl
+import struct
 import time
 
 
@@ -31,6 +32,10 @@ def main() -> None:
     parser.add_argument("--close", action="store_true", help="send Connection: close and wait for the end of the connection")
     parser.add_argument("--post", type=int, default=0, help="POST a body of this many bytes rather than GET")
     parser.add_argument("--after-wait", type=float, default=2, help="seconds to wait for EOF after close_notify")
+    parser.add_argument("--rcvbuf", type=int, default=0, help="SO_RCVBUF, set before connect; 0 leaves the default")
+    parser.add_argument("--rate", type=int, default=0, help="read rate in bytes per second; 0 reads as fast as possible")
+    parser.add_argument("--stall", type=float, default=0, help="after the request, read nothing for this many seconds, then exit")
+    parser.add_argument("--reset", action="store_true", help="end a stall with a reset (SO_LINGER 0)")
     args = parser.parse_args()
 
     context = ssl.create_default_context()
@@ -40,16 +45,26 @@ def main() -> None:
     incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
     tls = context.wrap_bio(incoming, outgoing, server_hostname=args.host)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if args.rcvbuf:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, args.rcvbuf)
     sock.settimeout(20)
     sock.connect(("127.0.0.1", args.port))
     start = time.monotonic()
+    received = 0
     raw = b""
     records = []
     handshake_done = False
 
     def pump() -> bool:
         nonlocal raw
-        data = sock.recv(65536)
+        nonlocal received
+        if args.rate:
+            # Hold the read rate, so the sender's queues fill.
+            ahead = received / args.rate - (time.monotonic() - start)
+            if ahead > 0:
+                time.sleep(ahead)
+        data = sock.recv(16384 if args.rate else 65536)
+        received += len(data)
         if not data:
             return False
         raw += data
@@ -85,6 +100,14 @@ def main() -> None:
     )
     flush()
     requested = time.monotonic()
+    if args.stall:
+        print("stalled", flush=True)
+        time.sleep(args.stall)
+        if args.reset:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        sock.close()
+        print(json.dumps({"stalled": args.stall, "reset": args.reset}))
+        return
 
     response = b""
 

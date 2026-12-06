@@ -282,6 +282,19 @@ protected:
   int _readSignalError(NetHandler *nh, int lerrno);
   int _writeSignalError(NetHandler *nh, int lerrno);
 
+  // The inbound connection tracking group, if any, for a holder of the socket that releases it later.
+  std::shared_ptr<ConnectionTracker::Group>
+  _inbound_tracking() const
+  {
+    return conn_track_group;
+  }
+  // Forget the inbound connection tracking unreleased, once a holder of the socket has taken it.
+  void
+  _forget_inbound_tracking()
+  {
+    conn_track_group.reset();
+  }
+
 private:
   virtual void         *_prepareForMigration();
   virtual NetProcessor *_getNetProcessor();
