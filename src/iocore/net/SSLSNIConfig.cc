@@ -382,6 +382,10 @@ SNIConfig::reconfigure(ConfigContext ctx)
   bool        retStatus    = params->initialize(sni_filename, ctx);
 
   if (retStatus) {
+    // A ktls: true name wants kTLS whatever proxy.config.ssl.ktls.enabled says: probe before the names go live.
+    SSLConfigParams::update_ktls(ctx, std::nullopt,
+                                 std::any_of(params->yaml_sni.items.begin(), params->yaml_sni.items.end(),
+                                             [](const YamlSNIConfig::Item &item) { return item.ktls.value_or(false); }));
     _configid = configProcessor.set(_configid, params);
     if (on_reconfigure()) {
       on_reconfigure()();

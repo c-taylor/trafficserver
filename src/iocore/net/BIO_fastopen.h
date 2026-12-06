@@ -35,6 +35,11 @@ const BIO_METHOD *BIO_s_fastopen();
 // Returns a fastopen BIO on fd for ssl. Disables kTLS on ssl, as this BIO's reads and writes bypass kTLS record framing.
 BIO *BIO_fastopen_new_for_ssl(SSL *ssl, int fd);
 
+#ifdef SSL_OP_ENABLE_KTLS
+// Whether bio is a BIO_s_fastopen() BIO, which is BIO_TYPE_SOCKET like the library's own but carries no library kTLS.
+bool BIO_is_fastopen(const BIO *bio);
+#endif
+
 // Set destination address for a BIO for a fastopen TCP socket where the local host is the client.
 void BIO_fastopen_set_dest_addr(BIO *bio, const sockaddr *dest_addr);
 

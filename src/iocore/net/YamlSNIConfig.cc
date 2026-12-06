@@ -289,6 +289,9 @@ YamlSNIConfig::Item::populate_sni_actions(action_vector_t &actions)
   if (http2_buffer_water_mark.has_value()) {
     actions.push_back(std::make_unique<HTTP2BufferWaterMark>(http2_buffer_water_mark.value()));
   }
+  if (ktls.has_value()) {
+    actions.push_back(std::make_unique<KTLSEnabled>(ktls.value()));
+  }
   if (http2_initial_window_size_in.has_value()) {
     actions.push_back(std::make_unique<HTTP2InitialWindowSizeIn>(http2_initial_window_size_in.value()));
   }
@@ -371,7 +374,8 @@ std::set<std::string> valid_sni_config_keys = {TS_fqdn,
                                                TS_valid_tls_version_max_in,
 #endif
                                                TS_host_sni_policy,
-                                               TS_server_max_early_data};
+                                               TS_server_max_early_data,
+                                               TS_ktls};
 
 namespace YAML
 {
@@ -402,6 +406,9 @@ template <> struct convert<YamlSNIConfig::Item> {
     }
     if (node[TS_http2_buffer_water_mark]) {
       item.http2_buffer_water_mark = node[TS_http2_buffer_water_mark].as<int>();
+    }
+    if (node[TS_ktls]) {
+      item.ktls = node[TS_ktls].as<bool>();
     }
     if (node[TS_http2_initial_window_size_in]) {
       item.http2_initial_window_size_in = node[TS_http2_initial_window_size_in].as<int>();

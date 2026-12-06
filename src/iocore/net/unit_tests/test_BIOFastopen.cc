@@ -22,9 +22,11 @@
  */
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "../BIO_fastopen.h"
 #include "../P_UnixNetVConnection.h"
+#include "../SNIActionPerformer.h"
 #include "LoopbackPair.h"
 #include "iocore/net/Net.h"
 
@@ -78,6 +80,66 @@ TEST_CASE("BIO_fastopen_new_for_ssl clears SSL_OP_ENABLE_KTLS", "[bio_fastopen]"
 
   SSL_free(ssl);
   SSL_CTX_free(ctx);
+}
+
+TEST_CASE("sni.yaml ktls sets SSL_OP_ENABLE_KTLS only on the library's socket BIO", "[bio_fastopen]")
+{
+  const ActionItem::Context sni;
+  const bool                inherited = GENERATE(false, true);
+  CAPTURE(inherited);
+  SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+  REQUIRE(ctx != nullptr);
+  // proxy.config.ssl.ktls.enabled 1, or an OpenSSL system config with Options = KTLS.
+  if (inherited) {
+    SSL_CTX_set_options(ctx, SSL_OP_ENABLE_KTLS);
+  }
+  SSL *ssl = SSL_new(ctx);
+  REQUIRE(ssl != nullptr);
+  auto ktls_option = [ssl] { return (SSL_get_options(ssl) & SSL_OP_ENABLE_KTLS) != 0; };
+
+  SECTION("The library socket BIO, as used inbound without corking")
+  {
+    SSL_set_bio(ssl, BIO_new(BIO_s_mem()), BIO_new_socket(-1, BIO_NOCLOSE));
+    KTLSEnabled{true}.SNIAction(*ssl, sni);
+    CHECK(ktls_option());
+    KTLSEnabled{false}.SNIAction(*ssl, sni);
+    CHECK_FALSE(ktls_option());
+  }
+  SECTION("The corking BIO, also BIO_TYPE_SOCKET")
+  {
+    BIO *wbio = BIO_fastopen_new_for_ssl(ssl, -1);
+    REQUIRE(wbio != nullptr);
+    SSL_set_bio(ssl, BIO_new(BIO_s_mem()), wbio);
+    REQUIRE(BIO_method_type(wbio) == BIO_TYPE_SOCKET);
+    KTLSEnabled{true}.SNIAction(*ssl, sni);
+    CHECK_FALSE(ktls_option());
+  }
+  SECTION("No socket BIO at all")
+  {
+    BIO *mem = BIO_new(BIO_s_mem());
+    SSL_set_bio(ssl, mem, mem);
+    KTLSEnabled{true}.SNIAction(*ssl, sni);
+    CHECK(ktls_option() == inherited);
+    KTLSEnabled{false}.SNIAction(*ssl, sni);
+    CHECK_FALSE(ktls_option());
+  }
+
+  SSL_free(ssl);
+  SSL_CTX_free(ctx);
+}
+
+TEST_CASE("BIO_is_fastopen tells the ATS socket BIO from the library's", "[bio_fastopen]")
+{
+  BIO *fastopen = BIO_new(const_cast<BIO_METHOD *>(BIO_s_fastopen()));
+  BIO *socket   = BIO_new_socket(-1, BIO_NOCLOSE);
+  REQUIRE(fastopen != nullptr);
+  REQUIRE(socket != nullptr);
+  BIO_set_fd(fastopen, -1, BIO_NOCLOSE);
+  CHECK(BIO_method_type(fastopen) == BIO_method_type(socket));
+  CHECK(BIO_is_fastopen(fastopen));
+  CHECK_FALSE(BIO_is_fastopen(socket));
+  BIO_free(socket);
+  BIO_free(fastopen);
 }
 #endif
 

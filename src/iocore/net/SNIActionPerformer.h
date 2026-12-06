@@ -82,6 +82,21 @@ private:
   int value = -1;
 };
 
+/**
+   Override proxy.config.ssl.ktls.enabled by ktls in sni.yaml
+ */
+class KTLSEnabled : public ActionItem
+{
+public:
+  KTLSEnabled(bool enabled) : enabled(enabled) {}
+  ~KTLSEnabled() override {}
+
+  int SNIAction(SSL &ssl, const Context &ctx) const override;
+
+private:
+  bool enabled = false;
+};
+
 class HTTP2InitialWindowSizeIn : public ActionItem
 {
 public:
