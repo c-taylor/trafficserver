@@ -187,6 +187,7 @@ public:
     std::optional<int32_t>     ssl_ticket_enabled;
     std::optional<int32_t>     ssl_ticket_number;
     std::optional<std::string> outbound_sni_policy;
+    std::optional<bool>        ktls;
   } hints_from_sni;
 
 protected:
