@@ -52,6 +52,8 @@
 #include "iocore/net/qmux/QMuxConnection.h"
 #endif
 
+#include "ktls/KTLS.h"
+
 #include <netinet/in.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
@@ -448,6 +450,16 @@ private:
   // proxy.config.ssl.server.write_msg_more: the write BIO reads _tcp_more.
   bool _tcp_more_enabled = false;
   bool _tcp_more         = false;
+
+  // ATS-managed kTLS TX.
+  ktls::ConnState _ktls;
+
+  // Move TX to the kernel after the handshake, or leave the connection on BoringSSL.
+  void _ktls_try_enable_tx();
+  // Write path once kTLS TX is live.
+  int64_t _ktls_load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf, int64_t &total_written, int &needs);
+  // close_notify: a kernel control record once kTLS TX is live, else SSL_shutdown().
+  void _send_close_notify();
 
   // Null-terminated string, or nullptr if there is no SNI server name.
   std::unique_ptr<char[]> _ca_cert_file;
