@@ -121,6 +121,23 @@ HTTP2BufferWaterMark::SNIAction(SSL &ssl, const Context & /* ctx ATS_UNUSED */) 
 }
 
 int
+KTLSEnabled::SNIAction(SSL &ssl, const Context & /* ctx ATS_UNUSED */) const
+{
+  if (auto snis = TLSSNISupport::getInstance(&ssl)) {
+    snis->hints_from_sni.ktls = enabled;
+  }
+#ifdef SSL_OP_ENABLE_KTLS
+  // OpenSSL reads the option as it installs the traffic keys, after this.
+  if (enabled) {
+    SSL_set_options(&ssl, SSL_OP_ENABLE_KTLS);
+  } else {
+    SSL_clear_options(&ssl, SSL_OP_ENABLE_KTLS);
+  }
+#endif
+  return SSL_TLSEXT_ERR_OK;
+}
+
+int
 HTTP2InitialWindowSizeIn::SNIAction(SSL &ssl, const Context & /* ctx ATS_UNUSED */) const
 {
   if (auto snis = TLSSNISupport::getInstance(&ssl)) {

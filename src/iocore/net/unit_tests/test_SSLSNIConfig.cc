@@ -29,12 +29,19 @@
 #define _XSTR(s) _STR(s)
 
 #include "iocore/net/SSLSNIConfig.h"
+#include "iocore/net/TLSSNISupport.h"
 #include "records/RecCore.h"
 #include "../P_SSLClientUtils.h"
+#include "../SNIActionPerformer.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
+#include <openssl/ssl.h>
 
 #include <cstring>
+#include <optional>
+#include <string_view>
 #include <utility>
 #include "tscore/ink_inet.h"
 
@@ -363,3 +370,73 @@ TEST_CASE("SNI_IpAllow TestClientSNIAction")
     CHECK_FALSE(triggered);
   }
 }
+
+namespace
+{
+class KTLSHints : public TLSSNISupport
+{
+protected:
+  in_port_t
+  _get_local_port() override
+  {
+    return 443;
+  }
+};
+} // namespace
+
+TEST_CASE("sni.yaml ktls: a name's actions set the connection's kTLS hint", "[ktls]")
+{
+  SNIConfigParams params;
+  REQUIRE(params.initialize(_XSTR(LIBINKNET_UNIT_TEST_DIR) "/sni_conf_test_ktls.yaml"));
+  SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+  REQUIRE(ctx != nullptr);
+  SSL *ssl = SSL_new(ctx);
+  REQUIRE(ssl != nullptr);
+  KTLSHints snis;
+  TLSSNISupport::bind(ssl, &snis);
+
+  auto hint = [&](std::string_view name) -> std::optional<bool> {
+    snis.hints_from_sni.ktls.reset();
+    auto const &[actions, context] = params.get(name, 443);
+    if (actions != nullptr) {
+      for (auto const &action : *actions) {
+        action->SNIAction(*ssl, context);
+      }
+    }
+    return snis.hints_from_sni.ktls;
+  };
+  CHECK(hint("ktls-on.com") == true);
+  CHECK(hint("ktls-off.com") == false);
+  CHECK_FALSE(hint("ktls-unset.com").has_value());
+  CHECK_FALSE(hint("unlisted.com").has_value());
+
+  TLSSNISupport::unbind(ssl);
+  SSL_free(ssl);
+  SSL_CTX_free(ctx);
+}
+
+#ifdef SSL_OP_ENABLE_KTLS
+TEST_CASE("sni.yaml ktls sets or clears SSL_OP_ENABLE_KTLS", "[ktls]")
+{
+  const ActionItem::Context sni;
+  const bool                inherited = GENERATE(false, true);
+  CAPTURE(inherited);
+  SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+  REQUIRE(ctx != nullptr);
+  // proxy.config.ssl.ktls.enabled 1, or an OpenSSL system config with Options = KTLS.
+  if (inherited) {
+    SSL_CTX_set_options(ctx, SSL_OP_ENABLE_KTLS);
+  }
+  SSL *ssl = SSL_new(ctx);
+  REQUIRE(ssl != nullptr);
+  auto ktls_option = [ssl] { return (SSL_get_options(ssl) & SSL_OP_ENABLE_KTLS) != 0; };
+
+  KTLSEnabled{true}.SNIAction(*ssl, sni);
+  CHECK(ktls_option());
+  KTLSEnabled{false}.SNIAction(*ssl, sni);
+  CHECK_FALSE(ktls_option());
+
+  SSL_free(ssl);
+  SSL_CTX_free(ctx);
+}
+#endif

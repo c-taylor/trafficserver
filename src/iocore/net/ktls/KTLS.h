@@ -30,6 +30,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 typedef struct ssl_st SSL;
 
@@ -74,9 +75,10 @@ struct HeldCounts {
 
 /// Connection facts try_enable_tx() cannot read from the SSL.
 struct SwitchInput {
-  bool    inbound    = false;
-  bool    tunnel     = false; ///< Blind tunnel, SNI routing or QMUX.
-  int64_t redo_write = 0;     ///< A pending SSL_write retry.
+  bool                inbound    = false;
+  bool                tunnel     = false; ///< Blind tunnel, SNI routing or QMUX.
+  int64_t             redo_write = 0;     ///< A pending SSL_write retry.
+  std::optional<bool> sni;                ///< sni.yaml ktls for this connection, if set.
 };
 
 /// What try_enable_tx() did.
