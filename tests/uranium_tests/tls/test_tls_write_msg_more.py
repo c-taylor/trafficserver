@@ -112,10 +112,22 @@ def metric(ats: ATS, name: str) -> int:
     return int(result.stdout.split()[-1])
 
 
-@pytest.mark.parametrize(("write_msg_more", "max_record_size"), ((1, -1), (1, 0), (1, 4096), (0, 0)))
-@pytest.mark.parametrize("protocol", ("--http1.1", "--http2"))
+MSG_MORE_CASES = ((1, -1), (1, 0), (1, 4096), (0, 0))  # (write_msg_more, max_record_size)
+# proxy.config.http2.write_data_by_reference matters to HTTP/2 only.
+TRANSFER_CASES = [("--http1.1", *case, 0) for case in MSG_MORE_CASES] + [
+    ("--http2", *case, ref) for ref in (0, 1) for case in MSG_MORE_CASES
+]
+
+
+@pytest.mark.parametrize(("protocol", "write_msg_more", "max_record_size", "by_reference"), TRANSFER_CASES)
 def test_tls_write_msg_more(
-    ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, protocol: str, write_msg_more: int, max_record_size: int
+    ats_factory: ATSFactory,
+    services: ServiceFactory,
+    curl: Curl,
+    protocol: str,
+    write_msg_more: int,
+    max_record_size: int,
+    by_reference: int,
 ) -> None:
     """Multi-record, single-record and slowly read responses arrive intact, from origin and then from cache.
 
@@ -127,6 +139,7 @@ def test_tls_write_msg_more(
     :param protocol: curl protocol flag.
     :param write_msg_more: proxy.config.ssl.server.write_msg_more.
     :param max_record_size: proxy.config.ssl.max_record_size.
+    :param by_reference: proxy.config.http2.write_data_by_reference.
     """
     objects = {"/large": LARGE, "/small": SMALL, "/slow": SLOW}
     origin = configure_origin(services, objects)
@@ -137,6 +150,7 @@ def test_tls_write_msg_more(
             RECORD: write_msg_more,
             "proxy.config.net.sock_send_buffer_size_in": SNDBUF,
             "proxy.config.ssl.max_record_size": max_record_size,
+            "proxy.config.http2.write_data_by_reference": by_reference,
             **debug_records("net_write_more"),
         },
     )
@@ -172,6 +186,8 @@ def test_tls_write_msg_more(
             # A write that found the socket full: The next pass retries it, which corking must not re-split.
             assert metric(ats, "proxy.process.net.calls_to_write_nodata") > nodata, "the slow reader never blocked a write"
     assert len(debug_lines(ats, CORK_BIO)) == (connections if write_msg_more else 0)
+    sessions = metric(ats, "proxy.process.http2.data_by_reference_sessions")
+    assert sessions == (connections if protocol == "--http2" and by_reference else 0), f"{sessions} of {connections} sessions"
 
 
 @pytest.mark.parametrize(

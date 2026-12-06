@@ -26,6 +26,7 @@
 #include "iocore/eventsystem/IOBuffer.h"
 
 #include "proxy/http2/HTTP2.h"
+#include "proxy/http2/Http2PinLedger.h"
 
 /**
    Incoming HTTP/2 Frame
@@ -46,6 +47,81 @@ private:
   bool             _from_early_data = false;
 };
 
+/// Small IOBufferData that frame headers are copied into; the write buffer gets a clone of each header's bytes.
+class Http2FrameHeaderArena
+{
+public:
+  explicit Http2FrameHeaderArena(int64_t size_index) : _size_index(size_index) {}
+
+  // Copy @a len bytes into the arena and append a clone of exactly those bytes to @a dst.
+  void append(MIOBuffer *dst, const void *src, int64_t len);
+
+  // Drop the arena's reference; clones keep the data alive.
+  void clear();
+
+  int64_t size_index() const;
+
+  // The IOBufferData currently being filled, or nullptr. For tests.
+  const IOBufferData *data() const;
+
+private:
+  Ptr<IOBufferBlock> _block;
+  int64_t            _size_index;
+};
+
+// Drop a drained buffer's blocks when its last has no write space (a clone or a full block), so none stays pinned; true if dropped.
+bool http2_release_drained(MIOBuffer *buffer, IOBufferReader *reader);
+
+// Bytes an IOBufferData for @a len bytes allocates. A cache fragment is read into one sized to its length (CacheVC::handleRead).
+int64_t http2_buffer_allocation(int64_t len);
+
+/// The IOBufferData that a reader's next bytes lie in, in order, as Http2PinnedData.
+class Http2PayloadData
+{
+public:
+  class iterator
+  {
+  public:
+    iterator() = default;
+    iterator(const IOBufferBlock *block, int64_t offset, int64_t left);
+
+    Http2PinnedData operator*() const;
+    iterator       &operator++();
+    // Enough for begin() != end(): An exhausted iterator has no block.
+    bool
+    operator!=(const iterator &other) const
+    {
+      return _block != other._block;
+    }
+
+  private:
+    void _skip_empty();
+
+    const IOBufferBlock *_block  = nullptr;
+    int64_t              _offset = 0;
+    int64_t              _left   = 0;
+  };
+
+  Http2PayloadData() = default;
+  Http2PayloadData(const IOBufferReader *reader, int64_t len);
+
+  iterator
+  begin() const
+  {
+    return {_block, _offset, _len};
+  }
+  iterator
+  end() const
+  {
+    return {};
+  }
+
+private:
+  const IOBufferBlock *_block  = nullptr;
+  int64_t              _offset = 0;
+  int64_t              _len    = 0;
+};
+
 /**
    Outgoing HTTP/2 Frame
  */
@@ -59,7 +135,28 @@ public:
   void *operator new(std::size_t)   = delete;
   void *operator new[](std::size_t) = delete;
 
+  // Copy the whole frame into @a iobuffer.
   virtual int64_t write_to(MIOBuffer *iobuffer) const = 0;
+
+  // Write the frame with its payload appended by reference where supported (DATA), the header via @a arena.
+  virtual int64_t write_by_reference(MIOBuffer *iobuffer, Http2FrameHeaderArena &arena) const;
+
+  // Copy the whole frame, into a new block sized to it, by @a arena's size index, if the current block lacks the space.
+  int64_t write_sized(MIOBuffer *iobuffer, const Http2FrameHeaderArena &arena) const;
+
+  // Source data write_by_reference() would pin; Empty for frames it copies.
+  virtual Http2PayloadData
+  payload_data() const
+  {
+    return {};
+  }
+
+  // Header and payload bytes.
+  int64_t
+  length() const
+  {
+    return HTTP2_FRAME_HEADER_LEN + this->_hdr.length;
+  }
 
 protected:
   Http2FrameHeader _hdr;
@@ -76,7 +173,9 @@ public:
   {
   }
 
-  int64_t write_to(MIOBuffer *iobuffer) const override;
+  int64_t          write_to(MIOBuffer *iobuffer) const override;
+  int64_t          write_by_reference(MIOBuffer *iobuffer, Http2FrameHeaderArena &arena) const override;
+  Http2PayloadData payload_data() const override;
 
 private:
   IOBufferReader *_reader      = nullptr;

@@ -35,10 +35,13 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cstring>
+#include <string>
 
 const char *const HTTP2_CONNECTION_PREFACE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
 static const uint32_t HTTP2_MAX_TABLE_SIZE_LIMIT = 64 * 1024;
+
+static constexpr std::string_view HTTP2_PINNED_BYTES{"proxy.process.http2.data_by_reference_pinned_bytes"};
 
 namespace
 {
@@ -592,6 +595,8 @@ int64_t  Http2::write_buffer_block_size_index      = BUFFER_SIZE_INDEX_256K;
 float    Http2::write_size_threshold               = 0.5;
 uint32_t Http2::cork_enabled                       = 1;
 uint32_t Http2::cork_timeout                       = 40;
+uint32_t Http2::write_data_by_reference            = 0;
+uint32_t Http2::cache_target_fragment_size         = 1048576;
 uint32_t Http2::buffer_water_mark                  = 0;
 
 void
@@ -637,6 +642,8 @@ Http2::init()
   RecEstablishStaticConfigUInt32(header_table_size_limit, "proxy.config.http2.header_table_size_limit");
   RecEstablishStaticConfigUInt32(write_buffer_block_size, "proxy.config.http2.write_buffer_block_size");
   RecEstablishStaticConfigFloat(write_size_threshold, "proxy.config.http2.write_size_threshold");
+  RecEstablishStaticConfigUInt32(write_data_by_reference, "proxy.config.http2.write_data_by_reference");
+  RecEstablishStaticConfigUInt32(cache_target_fragment_size, "proxy.config.cache.target_fragment_size");
   RecEstablishStaticConfigUInt32(buffer_water_mark, "proxy.config.http2.default_buffer_water_mark");
 
   write_buffer_block_size_index = iobuffer_size_to_index(Http2::write_buffer_block_size, MAX_BUFFER_SIZE_INDEX);
@@ -696,6 +703,8 @@ Http2::init()
   http2_rsb.max_concurrent_streams_exceeded_out =
     Metrics::Counter::createPtr("proxy.process.http2.max_concurrent_streams_exceeded_out");
   http2_rsb.max_active_streams_exceeded_in = Metrics::Counter::createPtr("proxy.process.http2.max_active_streams_exceeded_in");
+  http2_rsb.data_by_reference_sessions     = Metrics::Counter::createPtr("proxy.process.http2.data_by_reference_sessions");
+  http2_rsb.data_by_reference_fallback     = Metrics::Counter::createPtr("proxy.process.http2.data_by_reference_fallback");
   http2_rsb.data_frames_in                 = Metrics::Counter::createPtr("proxy.process.http2.data_frames_in"),
   http2_rsb.headers_frames_in              = Metrics::Counter::createPtr("proxy.process.http2.headers_frames_in"),
   http2_rsb.priority_frames_in             = Metrics::Counter::createPtr("proxy.process.http2.priority_frames_in"),
@@ -720,7 +729,23 @@ Http2::init()
   http2_frame_metrics_in[9]  = http2_rsb.continuation_frames_in;
   http2_frame_metrics_in[10] = http2_rsb.unknown_frames_in;
 
+  // Published from start-up; Each thread's gauge is added to it on first use.
+  Metrics::Gauge::createPtr(HTTP2_PINNED_BYTES);
+
   http2_init();
+}
+
+Metrics::Gauge::AtomicType *
+Http2::by_reference_pinned_gauge()
+{
+  // Per thread, so a charge touches no shared cache line; HTTP2_PINNED_BYTES publishes the sum.
+  thread_local Metrics::Gauge::AtomicType *pinned = nullptr;
+  if (pinned == nullptr) {
+    static std::atomic<int> threads{0};
+    pinned = Metrics::Gauge::createHiddenPtr(std::string{HTTP2_PINNED_BYTES} + ".thread_", std::to_string(threads.fetch_add(1)));
+    Metrics::Derived::add_source(HTTP2_PINNED_BYTES, Metrics::MetricType::GAUGE, pinned);
+  }
+  return pinned;
 }
 
 void

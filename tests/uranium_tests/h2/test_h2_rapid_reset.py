@@ -18,17 +18,22 @@
 import re
 import sys
 from pathlib import Path
+import pytest
 from tools.uranium.services import ATSFactory, Curl, ServiceFactory, debug_lines, debug_records, wait_for_metric
 
 SMALL = 200
 
 
-def test_h2_rapid_reset_cork(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
+@pytest.mark.parametrize("by_reference", (0, 1))
+def test_h2_rapid_reset_cork(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, by_reference: int) -> None:
     """Burst HEADERS+RST_STREAM over several connections, then confirm ATS is intact and armed no timer per stream.
+
+    By reference, reset streams leave frames referencing their response bodies queued.
 
     :param ats_factory: Proxy factory.
     :param services: Origin and client factory.
     :param curl: Transport-aware client.
+    :param by_reference: proxy.config.http2.write_data_by_reference.
     """
     origin = services.origin("origin")
     body = "x" * SMALL
@@ -42,6 +47,7 @@ def test_h2_rapid_reset_cork(ats_factory: ATSFactory, services: ServiceFactory, 
         {
             "proxy.config.http.server_ports": f"{ats.http_port}:proto=http2",
             "proxy.config.http2.cork.enabled": 1,
+            "proxy.config.http2.write_data_by_reference": by_reference,
             **debug_records("http2_con"),
         }
     )

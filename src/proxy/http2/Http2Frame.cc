@@ -46,6 +46,122 @@ Http2Frame::is_from_early_data() const
 }
 
 //
+// Http2FrameHeaderArena
+//
+void
+Http2FrameHeaderArena::append(MIOBuffer *dst, const void *src, int64_t len)
+{
+  ink_assert(len > 0 && len <= index_to_buffer_size(this->_size_index));
+
+  if (!this->_block || this->_block->write_avail() < len) {
+    this->_block = new_IOBufferBlock();
+    this->_block->alloc(this->_size_index);
+  }
+
+  // The arena block's start is kept at its end, so the clone covers exactly these bytes.
+  ::memcpy(this->_block->end(), src, len);
+  this->_block->fill(len);
+  IOBufferBlock *b = this->_block->clone();
+  this->_block->consume(len);
+  dst->append_block(b);
+}
+
+void
+Http2FrameHeaderArena::clear()
+{
+  this->_block = nullptr;
+}
+
+int64_t
+Http2FrameHeaderArena::size_index() const
+{
+  return this->_size_index;
+}
+
+const IOBufferData *
+Http2FrameHeaderArena::data() const
+{
+  return this->_block ? this->_block->data.get() : nullptr;
+}
+
+bool
+http2_release_drained(MIOBuffer *buffer, IOBufferReader *reader)
+{
+  // The next write starts a new block; init_readers() repoints the reader.
+  return buffer != nullptr && !reader->is_read_avail_more_than(0) && buffer->release_full_writer();
+}
+
+int64_t
+http2_buffer_allocation(int64_t len)
+{
+  return index_to_buffer_size(iobuffer_size_to_index(len, MAX_BUFFER_SIZE_INDEX));
+}
+
+//
+// Http2PayloadData
+//
+Http2PayloadData::Http2PayloadData(const IOBufferReader *reader, int64_t len)
+  : _block(reader->block.get()), _offset(reader->start_offset), _len(len)
+{
+}
+
+Http2PayloadData::iterator::iterator(const IOBufferBlock *block, int64_t offset, int64_t left)
+  : _block(left > 0 ? block : nullptr), _offset(offset), _left(left)
+{
+  this->_skip_empty();
+}
+
+void
+Http2PayloadData::iterator::_skip_empty()
+{
+  // Same walk as MIOBuffer::write(const IOBufferBlock *, ...).
+  while (this->_block != nullptr && this->_block->read_avail() <= this->_offset) {
+    this->_offset -= this->_block->read_avail();
+    this->_block   = this->_block->next.get();
+  }
+}
+
+Http2PinnedData
+Http2PayloadData::iterator::operator*() const
+{
+  // Constant data (BUFFER_SIZE_NOT_ALLOCATED) has block_size() 0: Pinned uncharged, as ATS does not own it.
+  return {this->_block->data.get(), this->_block->data->block_size()};
+}
+
+Http2PayloadData::iterator &
+Http2PayloadData::iterator::operator++()
+{
+  this->_left   -= std::min(this->_block->read_avail() - this->_offset, this->_left);
+  this->_offset  = 0;
+  this->_block   = this->_left > 0 ? this->_block->next.get() : nullptr;
+  this->_skip_empty();
+  return *this;
+}
+
+//
+// Http2TxFrame
+//
+int64_t
+Http2TxFrame::write_by_reference(MIOBuffer *iobuffer, Http2FrameHeaderArena &arena) const
+{
+  return this->write_sized(iobuffer, arena);
+}
+
+int64_t
+Http2TxFrame::write_sized(MIOBuffer *iobuffer, const Http2FrameHeaderArena &arena) const
+{
+  // After a cloned block, start an arena-sized block, or one sized to a larger frame, rather than one of the buffer's default size.
+  const int64_t frame_len = HTTP2_FRAME_HEADER_LEN + this->_hdr.length;
+  if (iobuffer->block_write_avail() < frame_len && frame_len <= BUFFER_SIZE_FOR_INDEX(MAX_BUFFER_SIZE_INDEX)) {
+    const int64_t index = frame_len <= index_to_buffer_size(arena.size_index()) ?
+                            arena.size_index() :
+                            iobuffer_size_to_index(frame_len, MAX_BUFFER_SIZE_INDEX);
+    iobuffer->append_block(index);
+  }
+  return this->write_to(iobuffer);
+}
+
+//
 // DATA Frame
 //
 int64_t
@@ -75,6 +191,35 @@ Http2DataFrame::write_to(MIOBuffer *iobuffer) const
   }
 
   return len;
+}
+
+// Clones share the source IOBufferData and have no write space (_buf_end == _end).
+int64_t
+Http2DataFrame::write_by_reference(MIOBuffer *iobuffer, Http2FrameHeaderArena &arena) const
+{
+  uint8_t buf[HTTP2_FRAME_HEADER_LEN];
+  http2_write_frame_header(this->_hdr, make_iovec(buf));
+  arena.append(iobuffer, buf, sizeof(buf));
+  int64_t len = sizeof(buf);
+
+  if (this->_reader && this->_payload_len > 0) {
+    // send_a_data_frame() bounds the payload by read_avail().
+    int64_t written = iobuffer->write(this->_reader, this->_payload_len);
+    ink_release_assert(written == static_cast<int64_t>(this->_payload_len));
+    this->_reader->consume(written);
+    len += written;
+  }
+
+  return len;
+}
+
+Http2PayloadData
+Http2DataFrame::payload_data() const
+{
+  if (this->_reader == nullptr || this->_payload_len == 0) {
+    return {};
+  }
+  return {this->_reader, this->_payload_len};
 }
 
 //

@@ -22,6 +22,7 @@
  */
 
 #include <catch2/catch_test_macros.hpp>
+#include <string_view>
 #include <catch2/reporters/catch_reporter_event_listener.hpp>
 #include <catch2/reporters/catch_reporter_registrars.hpp>
 #include <catch2/interfaces/catch_interfaces_config.hpp>
@@ -424,6 +425,74 @@ TEST_CASE("IOBufferBlock::set clamps _end to block storage", "[iocore]")
     CHECK(block->read_avail() == 0);
     CHECK(block->start() == block->end());
   }
+}
+
+TEST_CASE("MIOBuffer::release_full_writer", "[iocore]")
+{
+  MIOBuffer      *src    = new_MIOBuffer(BUFFER_SIZE_INDEX_4K);
+  IOBufferReader *src_r  = src->alloc_reader();
+  MIOBuffer      *miob   = new_MIOBuffer(BUFFER_SIZE_INDEX_4K);
+  IOBufferReader *r1     = miob->alloc_reader();
+  IOBufferReader *r2     = miob->alloc_reader();
+  const char      text[] = "referenced";
+  const int64_t   len    = sizeof(text) - 1;
+
+  SECTION("a writer with space is kept")
+  {
+    miob->write(text, len);
+    r1->consume(len);
+    r2->consume(len);
+    CHECK_FALSE(miob->release_full_writer());
+    CHECK(miob->_writer != nullptr);
+    CHECK(r1->get_current_block() != nullptr);
+  }
+
+  SECTION("a full writer is dropped, the readers reset, and a later write repoints them")
+  {
+    // A clone has no write space.
+    src->write(text, len);
+    REQUIRE(miob->write(src_r, len) == len);
+    REQUIRE(miob->_writer->write_avail() == 0);
+    r1->consume(len);
+    r2->consume(len);
+    REQUIRE(miob->release_full_writer());
+    CHECK(miob->_writer == nullptr);
+    CHECK(r1->get_current_block() == nullptr);
+    CHECK(r2->get_current_block() == nullptr);
+    CHECK(r1->read_avail() == 0);
+
+    miob->write(text, len);
+    REQUIRE(r1->read_avail() == len);
+    REQUIRE(r2->read_avail() == len);
+    char out[sizeof(text)] = {};
+    r1->read(out, len);
+    CHECK(std::string_view(out, len) == std::string_view(text, len));
+  }
+
+  SECTION("a reader with data keeps the writer")
+  {
+    src->write(text, len);
+    REQUIRE(miob->write(src_r, len) == len);
+    REQUIRE(miob->_writer->write_avail() == 0);
+    r1->consume(len);
+    CHECK_FALSE(miob->release_full_writer());
+    CHECK(miob->_writer != nullptr);
+    CHECK(r1->get_current_block() != nullptr);
+    REQUIRE(r2->read_avail() == len);
+    char out[sizeof(text)] = {};
+    r2->read(out, len);
+    CHECK(std::string_view(out, len) == std::string_view(text, len));
+    CHECK(miob->release_full_writer());
+  }
+
+  SECTION("no writer")
+  {
+    miob->_writer = nullptr;
+    CHECK_FALSE(miob->release_full_writer());
+  }
+
+  free_MIOBuffer(miob);
+  free_MIOBuffer(src);
 }
 
 TEST_CASE("block size parser", "[iocore]")

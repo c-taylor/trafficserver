@@ -425,3 +425,29 @@ HTTP/2
    Represents the number of times an outbound HTTP/2 stream was not created for
    reaching the maximum number of concurrent streams per outbound connection
    the client can initiate as specified by the server.
+
+.. ts:stat:: global proxy.process.http2.data_by_reference_sessions integer
+   :type: counter
+
+   Represents the number of HTTP/2 sessions, inbound and outbound, that wrote a
+   DATA payload by reference (:ts:cv:`proxy.config.http2.write_data_by_reference`).
+
+.. ts:stat:: global proxy.process.http2.data_by_reference_fallback integer
+   :type: counter
+
+   Represents the number of DATA frames copied instead of written by reference
+   because the session's referenced buffers reached their cap
+   (:ts:cv:`proxy.config.http2.write_data_by_reference`). A session copies when
+   its queued DATA references more distinct buffers than its write buffer's
+   water mark admits full frames for: Tiny frames, or fragments unusually large
+   for :ts:cv:`proxy.config.cache.target_fragment_size`.
+
+.. ts:stat:: global proxy.process.http2.data_by_reference_pinned_bytes integer
+   :type: gauge
+
+   Represents the allocated bytes of buffers that HTTP/2 sessions, inbound and
+   outbound, pin with DATA payloads written by reference
+   (:ts:cv:`proxy.config.http2.write_data_by_reference`), summed over all
+   threads every ``proxy.config.raw_stat_sync_interval_ms``. A session
+   releases a buffer once its write buffer has sent past the last frame
+   referencing it, or has sent everything.
