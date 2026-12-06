@@ -158,6 +158,7 @@ set(ENABLE_TPROXY "AUTO"
         anything else to enable."
 )
 option(ENABLE_QUICHE "Use quiche (default OFF)")
+option(ENABLE_ATS_KTLS "ATS-managed kernel TLS for BoringSSL (default ON)" ON)
 option(ENABLE_HIGHWAY_DISPATCH
        "Use Google Highway runtime dispatch for SIMD kernels (default OFF; without it the scalar paths are used)"
 )
@@ -697,6 +698,38 @@ if(HAVE_SSL_SET_MAX_EARLY_DATA OR HAVE_SSL_READ_EARL_DATA OR HAVE_SSL_WRITE_EARL
 else()
   set(TS_HAS_TLS_EARLY_DATA FALSE)
 endif()
+
+# ATS-managed kTLS: Linux TLS 1.3 kTLS UAPI, including ChaCha20-Poly1305 and record types, plus BoringSSL's traffic secret getter.
+check_source_compiles(
+  C
+  "#include <linux/tls.h>
+  int main(void) {
+    struct tls12_crypto_info_chacha20_poly1305 c = {{TLS_1_3_VERSION, TLS_CIPHER_CHACHA20_POLY1305}};
+    return c.info.version + TLS_SET_RECORD_TYPE;
+  }"
+  HAVE_LINUX_TLS13_UAPI
+)
+set(_ktls_try_type ${CMAKE_TRY_COMPILE_TARGET_TYPE})
+set(_ktls_link_options ${CMAKE_REQUIRED_LINK_OPTIONS})
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+set(CMAKE_REQUIRED_LINK_OPTIONS "")
+# BoringSSL only: AWS-LC declares the getter, but the kTLS code and its tests are written against BoringSSL.
+if(SSLLIB_IS_BORINGSSL)
+  check_source_compiles(
+    CXX
+    "#include <openssl/ssl.h>
+    int f(const SSL *ssl) { bssl::Span<const uint8_t> r, w; return bssl::SSL_get_traffic_secrets(ssl, &r, &w); }"
+    HAVE_BSSL_GET_TRAFFIC_SECRETS
+  )
+endif()
+set(CMAKE_TRY_COMPILE_TARGET_TYPE ${_ktls_try_type})
+set(CMAKE_REQUIRED_LINK_OPTIONS ${_ktls_link_options})
+if(ENABLE_ATS_KTLS AND HAVE_LINUX_TLS13_UAPI AND SSLLIB_IS_BORINGSSL AND HAVE_BSSL_GET_TRAFFIC_SECRETS)
+  set(TS_HAS_ATS_KTLS TRUE)
+else()
+  set(TS_HAS_ATS_KTLS FALSE)
+endif()
+message(STATUS "ATS-managed kTLS (TS_HAS_ATS_KTLS): ${TS_HAS_ATS_KTLS}")
 
 check_source_compiles(
   C

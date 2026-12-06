@@ -81,6 +81,9 @@ add_library(
 )
 add_library(ts::inknet ALIAS inknet)
 
+# Portable apart from the kernel probe, which builds only where TS_HAS_ATS_KTLS.
+target_sources(inknet PRIVATE ktls/Kernel.cc)
+
 if(TS_USE_QUIC OR TS_USE_QMUX)
   add_subdirectory(quic)
 
@@ -152,6 +155,7 @@ if(BUILD_TESTING)
     unit_tests/test_BIOFastopen.cc
     unit_tests/test_ConnectionTracker.cc
     unit_tests/test_EventIOMigration.cc
+    unit_tests/test_KTLSKernel.cc
     unit_tests/test_NetHandler.cc
     unit_tests/test_ProxyProtocol.cc
     unit_tests/test_SSLCertLookup.cc
