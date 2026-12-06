@@ -39,6 +39,9 @@ ranges.
 Configuration
 -------------
 
+* Added :ts:cv:`proxy.config.ssl.server.write_msg_more` to coalesce the TLS
+  records of inbound connections into fewer TCP segments with ``MSG_MORE`` on
+  Linux.
 * Added :ts:cv:`proxy.config.http.reject_head_with_content` to control whether a
   ``HEAD`` request carrying ``Content-Length`` or ``Transfer-Encoding`` is
   refused. Enabled by default.

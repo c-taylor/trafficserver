@@ -48,6 +48,9 @@ class UnixNetVConnection;
 class NetHandler;
 struct PollDescriptor;
 
+// Send the partial segment a MSG_MORE send left queued on fd by clearing TCP_CORK: 0, or -errno.
+int push_corked_tail(int fd);
+
 // WARNING:  many or most of the member functions of UnixNetVConnection should only be used when it is instantiated
 // directly.  They should not be used when UnixNetVConnection is a base class.
 class UnixNetVConnection : public NetVConnection, public NetEvent
