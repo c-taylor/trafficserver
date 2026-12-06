@@ -32,6 +32,8 @@ SNDBUF = 65536  # proxy.config.net.sock_send_buffer_size_in: no send buffer auto
 SLOW_CLIENT = Path(__file__).with_name("slow_h2_client.py")
 MIN_SIZE = "proxy.config.http2.write_data_by_reference_min_size"
 OBJECTS = {"/large": LARGE, "/small": SMALL, "/slow": SLOW}
+# (write_data_by_reference, max_record_size); under userspace TLS 2 copies, as 0 does.
+CASES = [(ref, size) for ref in (0, 1) for size in (-1, 0, 4096)] + [(2, 0)]
 
 
 def metric(ats: ATS, name: str) -> int:
@@ -70,8 +72,7 @@ def fetch_slowly(services: ServiceFactory, ats: ATS, name: str, path: str, lengt
     assert result.returncode == 0, result.output
 
 
-@pytest.mark.parametrize("max_record_size", (-1, 0, 4096))
-@pytest.mark.parametrize("by_reference", (0, 1))
+@pytest.mark.parametrize(("by_reference", "max_record_size"), CASES)
 def test_tls_h2_data_by_reference(
     ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, by_reference: int, max_record_size: int
 ) -> None:
@@ -118,7 +119,8 @@ def test_tls_h2_data_by_reference(
         if path == "/slow":
             assert metric(ats, "proxy.process.net.calls_to_write_nodata") > nodata, "the slow reader never blocked a write"
     expected = 0
-    if by_reference:
+    # Mode 2 copies over userspace TLS.
+    if by_reference == 1:
         # A body under the minimum payload is copied: its two sessions do not count.
         minimum = int(record_default(ats, MIN_SIZE))
         expected = sum(2 for length in OBJECTS.values() if length >= minimum)

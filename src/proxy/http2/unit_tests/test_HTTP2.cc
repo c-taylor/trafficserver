@@ -356,6 +356,31 @@ TEST_CASE("The header blocks limit is double the header list size", "[HTTP2]")
   CHECK(http2_max_header_blocks_length(UINT32_MAX) == UINT32_MAX);
 }
 
+TEST_CASE("write_data_by_reference mode decision", "[HTTP2]")
+{
+  using M = Http2DataByReference;
+  struct Case {
+    Http2DataByReference mode;
+    bool                 sends_iovecs_directly;
+    bool                 by_reference;
+  };
+  // Direct transports: plaintext, and SSL once kTLS TX is live. Userspace TLS gathers into records.
+  constexpr Case cases[] = {
+    {M::COPY,   false, false},
+    {M::COPY,   true,  false},
+    {M::ALWAYS, false, true },
+    {M::ALWAYS, true,  true },
+    {M::DIRECT, false, false},
+    {M::DIRECT, true,  true },
+  };
+  for (const Case &c : cases) {
+    CAPTURE(static_cast<uint32_t>(c.mode), c.sends_iovecs_directly);
+    CHECK(http2_data_by_reference(c.mode, c.sends_iovecs_directly) == c.by_reference);
+  }
+  // Out of range, as the record's range check rejects: copy.
+  CHECK_FALSE(http2_data_by_reference(static_cast<Http2DataByReference>(3), true));
+}
+
 namespace
 {
 // Print a header into a buffer of 4 KB blocks the same way Http2Stream::send_headers
