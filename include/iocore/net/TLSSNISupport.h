@@ -192,6 +192,7 @@ public:
     // configured. A verify_client action replaces each one only with a non-empty path.
     std::optional<std::string> verify_client_ca_file;
     std::optional<std::string> verify_client_ca_dir;
+    std::optional<bool>        ktls;
   } hints_from_sni;
 
 protected:
