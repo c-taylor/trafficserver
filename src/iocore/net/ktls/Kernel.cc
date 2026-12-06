@@ -547,6 +547,24 @@ unsent_bytes(int fd)
   int unsent = 0;
   return ::ioctl(fd, SIOCOUTQNSD, &unsent) == 0 ? unsent : -errno;
 }
+
+int
+queued_bytes(int fd)
+{
+  int queued = 0;
+  return ::ioctl(fd, SIOCOUTQ, &queued) == 0 ? queued : -errno;
+}
+
+// TCP_CLOSE from <netinet/tcp.h>, which clashes with the <linux/tcp.h> that ink_platform.h includes.
+constexpr uint8_t TCP_STATE_CLOSE = 7;
+
+bool
+tcp_closed(int fd)
+{
+  tcp_info  info{};
+  socklen_t len = sizeof(info);
+  return ::getsockopt(fd, IPPROTO_TCP, TCP_INFO, &info, &len) == 0 && info.tcpi_state == TCP_STATE_CLOSE;
+}
 #endif
 
 bool
@@ -611,6 +629,11 @@ register_stats()
   stats.close_notify_sent           = C::createPtr("proxy.process.ssl.ktls.close_notify_sent");
   stats.close_notify_eagain         = C::createPtr("proxy.process.ssl.ktls.close_notify_eagain");
   stats.close_with_queue            = C::createPtr("proxy.process.ssl.ktls.close_with_queue");
+  stats.close_drain_deferred        = C::createPtr("proxy.process.ssl.ktls.close_drain_deferred");
+  stats.close_drain_timeout_unsent  = C::createPtr("proxy.process.ssl.ktls.close_drain_timeout_unsent");
+  stats.close_drain_timeout_unacked = C::createPtr("proxy.process.ssl.ktls.close_drain_timeout_unacked");
+  stats.close_drain_overflow        = C::createPtr("proxy.process.ssl.ktls.close_drain_overflow");
+  stats.close_drain_held            = G::createPtr("proxy.process.ssl.ktls.close_drain_held");
   stats.cap_ulp                     = G::createPtr("proxy.process.ssl.ktls.cap.ulp");
   stats.cap_tx13_aes128             = G::createPtr("proxy.process.ssl.ktls.cap.tx13_aes128");
   stats.cap_tx13_aes256             = G::createPtr("proxy.process.ssl.ktls.cap.tx13_aes256");

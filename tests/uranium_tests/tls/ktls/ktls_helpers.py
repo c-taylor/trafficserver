@@ -41,7 +41,17 @@ LINUX_KTLS = pytest.mark.skipif(
     not sys.platform.startswith("linux") or not kernel_has_ulp(), reason="needs Linux with kernel TLS (CONFIG_TLS)"
 )
 
-CLOSE_COUNTERS = ("close_notify_sent", "close_notify_eagain", "close_with_queue", "close_forced")
+CLOSE_COUNTERS = (
+    "close_notify_sent",
+    "close_notify_eagain",
+    "close_with_queue",
+    "close_forced",
+    "close_drain_deferred",
+    "close_drain_timeout_unsent",
+    "close_drain_timeout_unacked",
+    "close_drain_overflow",
+    "close_drain_held",
+)
 
 __all__ = [
     "CLOSE_COUNTERS",
