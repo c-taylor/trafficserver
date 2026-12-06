@@ -16,7 +16,8 @@
 """proxy.config.net.write_msg_more: Plaintext connections in both directions cork with MSG_MORE and stay intact.
 
 Debug lines are the oracle: net_write_more logs "net.write_msg_more latched fd=<fd> peer_port=<port>" for each connection that
-starts under 1, and how a held tail is pushed when HTTP/2's write intent turns to push.
+starts under 1, and how a held tail is pushed when HTTP/2's write intent turns to push. Debug builds also log "unsent tail" for
+a sub-MSS remainder that TCP still holds, with none in flight, 10 ms after a pass or push without write intent.
 """
 
 import hashlib
@@ -157,6 +158,7 @@ def test_net_write_msg_more(ats_factory: ATSFactory, services: ServiceFactory, c
         assert not ports, ports
         assert not debug_lines(ats, PUSHES), debug_lines(ats, PUSHES)
     assert not debug_lines(ats, "push corked tail failed")
+    assert not debug_lines(ats, "unsent tail"), debug_lines(ats, "unsent tail")
 
 
 def test_net_write_msg_more_default(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:

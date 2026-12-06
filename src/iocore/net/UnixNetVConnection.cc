@@ -742,6 +742,11 @@ UnixNetVConnection::net_write_io(NetHandler *nh)
 
     // A pass that empties the buffer without write intent ends with a send that pushes.
     ink_assert(this->_write_more || buf.reader()->is_read_avail_more_than(0) || !this->_write_corked_tail);
+#ifdef DEBUG
+    if (!this->_write_more && !buf.reader()->is_read_avail_more_than(0)) {
+      this->_unsent_tail_check.check(this, "pass");
+    }
+#endif
 
     // If the empty write buffer trap is set, clear it.
     if (!(buf.reader()->is_read_avail_more_than(0))) {
@@ -923,6 +928,11 @@ UnixNetVConnection::set_write_more(bool more)
       this->_push_corked_tail();
     }
   }
+#ifdef DEBUG
+  if (!queued) {
+    this->_unsent_tail_check.check(this, "push");
+  }
+#endif
 }
 
 UnixNetVConnection::CorkMode
@@ -1350,6 +1360,9 @@ UnixNetVConnection::clear()
   _plain_msg_more    = false;
   _write_more        = false;
   _write_corked_tail = false;
+#ifdef DEBUG
+  _unsent_tail_check.cancel();
+#endif
   ink_assert(!read.ready_link.prev && !read.ready_link.next);
   ink_assert(!read.enable_link.next);
   ink_assert(!write.ready_link.prev && !write.ready_link.next);

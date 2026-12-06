@@ -40,6 +40,9 @@
 #include "P_Connection.h"
 #include "P_NetAccept.h"
 #include "iocore/net/NetEvent.h"
+#ifdef DEBUG
+#include "UnsentTailCheck.h"
+#endif
 
 #if defined(HAVE_STRUCT_MPTCP_INFO_SUBFLOWS)
 #include <linux/mptcp.h>
@@ -313,6 +316,10 @@ protected:
   bool _write_more = false;
   // The last successful send used MSG_MORE.
   bool _write_corked_tail = false;
+#ifdef DEBUG
+  // A tail left unsent after a pass or push without write intent.
+  UnsentTailCheck _unsent_tail_check;
+#endif
 
 private:
   virtual void         *_prepareForMigration();

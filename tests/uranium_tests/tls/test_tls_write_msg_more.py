@@ -17,7 +17,8 @@
 
 Debug lines are the oracle: net_write_more logs "cork BIO" once per connection that corks, and v_ssl logs every SSL_write as
 "l=<length> left=<bytes left in the pass> retry=<0|1> more=<0|1>". HTTP/2's write intent, logged by net_write_more as
-"intent event=<flush event> more=<0|1>", corks a pass's last record too whilst more data is ready.
+"intent event=<flush event> more=<0|1>", corks a pass's last record too whilst more data is ready. Debug builds log
+"unsent tail" for a sub-MSS remainder that TCP still holds, with none in flight, 10 ms after a pass or push without write intent.
 """
 
 import hashlib
@@ -54,6 +55,7 @@ SLOW_CLIENT = Path(__file__).with_name("slow_h2_client.py")
 RECORD_CLIENT = Path(__file__).with_name("tls_record_log_client.py")
 STALL_S = 1.0  # A stall guard on body time; The debug lines prove the mechanism.
 CORK_BIO = r"cork BIO fd=\d+"
+UNSENT_TAIL = "unsent tail"
 WRITE_LINE = re.compile(r"\bl=(\d+) left=(\d+) retry=([01]) more=([01])")
 INTENT = re.compile(r"intent event=(\w+) more=([01])")
 # Set so the HTTP/2 write size threshold is known.
@@ -220,6 +222,7 @@ def test_tls_write_msg_more_engages(
         # A pass's last SSL_write is cut so that its one final record pushes; A retry keeps its length.
         long_last = [w.group(0) for w in writes if w.group(4) == "0" and w.group(3) == "0" and int(w.group(1)) > MAX_PLAINTEXT]
         assert not long_last, long_last[:10]
+        assert not debug_lines(ats, UNSENT_TAIL), debug_lines(ats, UNSENT_TAIL)
     else:
         assert not corked, corked[:10]
 
@@ -275,6 +278,7 @@ def test_tls_write_msg_more_intent(
     assert intent_corked, "no pass ended corked"
     # The response's final record was written without MSG_MORE.
     assert writes[-1].group(4) == "0", writes[-1].group(0)
+    assert not debug_lines(ats, UNSENT_TAIL), debug_lines(ats, UNSENT_TAIL)
 
 
 def test_write_msg_more_default(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
