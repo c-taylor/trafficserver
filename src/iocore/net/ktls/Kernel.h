@@ -172,6 +172,12 @@ Control send_close_notify_record(int fd);
 
 /// TCP bytes queued but not yet sent (SIOCOUTQNSD), or -errno; kTLS's own queue is not counted.
 int unsent_bytes(int fd);
+
+/// TCP bytes queued until acknowledged, sent or not (SIOCOUTQ), or -errno; kTLS's own queue is not counted.
+int queued_bytes(int fd);
+
+/// Whether TCP has closed @a fd's connection: reset, or retransmission timed out.
+bool tcp_closed(int fd);
 #endif
 
 /// The largest TLS record payload (RFC 8446 section 5.1).
@@ -257,6 +263,11 @@ struct Stats {
   ts::Metrics::Counter::AtomicType *close_notify_sent           = nullptr;
   ts::Metrics::Counter::AtomicType *close_notify_eagain         = nullptr;
   ts::Metrics::Counter::AtomicType *close_with_queue            = nullptr;
+  ts::Metrics::Counter::AtomicType *close_drain_deferred        = nullptr;
+  ts::Metrics::Counter::AtomicType *close_drain_timeout_unsent  = nullptr;
+  ts::Metrics::Counter::AtomicType *close_drain_timeout_unacked = nullptr;
+  ts::Metrics::Counter::AtomicType *close_drain_overflow        = nullptr;
+  ts::Metrics::Gauge::AtomicType   *close_drain_held            = nullptr;
   ts::Metrics::Gauge::AtomicType   *cap_ulp                     = nullptr;
   ts::Metrics::Gauge::AtomicType   *cap_tx13_aes128             = nullptr;
   ts::Metrics::Gauge::AtomicType   *cap_tx13_aes256             = nullptr;

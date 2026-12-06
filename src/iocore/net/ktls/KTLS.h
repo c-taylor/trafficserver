@@ -25,9 +25,11 @@
 #pragma once
 
 #include "tscore/ink_config.h"
+#include "iocore/net/ConnectionTracker.h"
 #include "Kernel.h"
 
 #include <cstdint>
+#include <memory>
 
 typedef struct ssl_st SSL;
 
@@ -40,7 +42,7 @@ struct ConnState {
   bool     must_close     = false; ///< BoringSSL wrote after the switch: close without sending.
   bool     explained      = false; ///< The msg callback saw that write.
   bool     notify_sent    = false; ///< close_notify went out.
-  bool     notify_pending = false; ///< close_notify hit WOULD_BLOCK.
+  bool     notify_pending = false; ///< close_notify hit WOULD_BLOCK: the close drainer sends it.
   uint8_t  flush_attempts = 0;
   uint64_t sink_seen      = 0; ///< Bytes BoringSSL wrote to the sink.
 };
@@ -63,6 +65,13 @@ reconcile(ConnState &st)
   st.must_close = true;
 }
 
+/// The connection limits a closed socket still counts against while the close drainer holds it:
+/// proxy.process.net.connections_currently_open, and its per-client group or the exempt gauge.
+struct HeldCounts {
+  std::shared_ptr<ConnectionTracker::Group> group;
+  bool                                      exempt = false;
+};
+
 /// Connection facts try_enable_tx() cannot read from the SSL.
 struct SwitchInput {
   bool    inbound    = false;
@@ -82,6 +91,10 @@ Switched try_enable_tx(SSL *ssl, int fd, const SwitchInput &in, ConnState &st);
 
 /// Best-effort close_notify as a kernel control record: never after a forced close, nor once it went out or would block.
 void send_close_notify(int fd, ConnState &st);
+
+/// Hand @a fd, with its place in the connection counts, to this thread's close drainer if the kernel may still hold records
+/// close() would free, or close_notify is pending; returns whether the drainer took them.
+bool drain_and_close(int fd, ConnState &st, HeldCounts counts);
 #else
 inline Switched
 try_enable_tx(SSL *, int, const SwitchInput &, ConnState &)
@@ -98,6 +111,12 @@ write_ready(int)
 inline void
 send_close_notify(int, ConnState &)
 {
+}
+
+inline bool
+drain_and_close(int, ConnState &, HeldCounts)
+{
+  return false;
 }
 #endif
 } // namespace ktls

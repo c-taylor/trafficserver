@@ -1224,10 +1224,17 @@ SSLNetVConnection::free_thread(EThread *t)
 
   // close socket fd
   if (con.sock.is_ok()) {
-    release_inbound_connection_tracking();
-    Metrics::Gauge::decrement(net_rsb.connections_currently_open);
-    if (is_client_exempt()) {
-      Metrics::Gauge::decrement(net_rsb.per_client_connections_exempt_currently_open);
+    if (this->_ktls.state == ktls::ConnState::State::TX &&
+        ktls::drain_and_close(con.sock.get_fd(), this->_ktls, ktls::HeldCounts{_inbound_tracking(), is_client_exempt()})) {
+      // The close drainer owns the socket now, and gives back its place in the connection counts when it closes it.
+      _forget_inbound_tracking();
+      con.sock = UnixSocket{NO_FD};
+    } else {
+      release_inbound_connection_tracking();
+      Metrics::Gauge::decrement(net_rsb.connections_currently_open);
+      if (is_client_exempt()) {
+        Metrics::Gauge::decrement(net_rsb.per_client_connections_exempt_currently_open);
+      }
     }
   }
   con.close();

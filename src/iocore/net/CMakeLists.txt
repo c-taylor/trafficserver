@@ -81,8 +81,8 @@ add_library(
 )
 add_library(ts::inknet ALIAS inknet)
 
-# Portable apart from the kernel probe, which builds only where TS_HAS_ATS_KTLS.
-target_sources(inknet PRIVATE ktls/Kernel.cc)
+# Portable apart from the kernel probe and the close drainer, which build only where TS_HAS_ATS_KTLS.
+target_sources(inknet PRIVATE ktls/CloseDrainer.cc ktls/Kernel.cc)
 # The key derivation also builds and is tested off Linux.
 if(ENABLE_ATS_KTLS AND HAVE_BSSL_GET_TRAFFIC_SECRETS)
   target_sources(inknet PRIVATE ktls/BoringSSL.cc)
@@ -159,6 +159,7 @@ if(BUILD_TESTING)
     unit_tests/test_BIOFastopen.cc
     unit_tests/test_ConnectionTracker.cc
     unit_tests/test_EventIOMigration.cc
+    unit_tests/test_KTLSCloseDrainer.cc
     unit_tests/test_KTLSKernel.cc
     unit_tests/test_NetHandler.cc
     unit_tests/test_ProxyProtocol.cc
