@@ -24,10 +24,13 @@
 #pragma once
 
 #include "tscore/ink_config.h"
+#include "tsutil/Metrics.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
+#include <vector>
 
 namespace ktls
 {
@@ -41,6 +44,17 @@ constexpr uint16_t SUITE_CHACHA20_POLY1305_SHA256 = 0x1303;
 
 /// Map an IANA cipher suite id to a Cipher.
 Cipher cipher_from_protocol_id(uint16_t id);
+
+/// Bit for @a c in a cipher set.
+constexpr uint8_t
+cipher_bit(Cipher c)
+{
+  return static_cast<uint8_t>(1u << static_cast<uint8_t>(c));
+}
+
+/// Parse a ':' or ',' separated list of IANA names (proxy.config.ssl.ktls.ciphers) into a cipher set; unknown names go to @a
+/// unknown.
+uint8_t parse_ciphers(std::string_view list, std::vector<std::string_view> *unknown = nullptr);
 
 /// Record key length for @a c; 0 for Cipher::NONE.
 size_t key_len(Cipher c);
@@ -93,6 +107,76 @@ union CryptoInfo {
 /// zeroed on bad lengths.
 size_t build_crypto_info(Cipher c, std::span<const uint8_t> key, std::span<const uint8_t> iv, uint64_t seq, CryptoInfo &out);
 
+/// Why a connection stays on userspace TLS.
+enum class Fallback : uint8_t {
+  NONE,
+  VERSION,
+  CIPHER,
+  EARLY_DATA,
+  RECORD_SIZE,
+  TUNNEL,
+  ULP_UNAVAILABLE,
+  NOT_CONNECTED,
+  ULP_ERROR,
+  TX_ERROR,
+  FLUSH,
+  PENDING_WRITE, ///< An SSL_write retry is pending; not counted.
+};
+
+/// Connection facts the switch depends on.
+struct Eligibility {
+  bool     inbound    = false;
+  bool     tunnel     = false; ///< Blind tunnel, SNI routing or QMUX.
+  uint16_t version    = 0;
+  bool     in_init    = false;
+  bool     early_data = false;
+  Cipher   cipher     = Cipher::NONE;
+  uint8_t  allowed    = 0; ///< proxy.config.ssl.ktls.ciphers.
+  int      max_record = 0; ///< proxy.config.ssl.max_record_size; must be 0.
+  int64_t  redo_write = 0; ///< A pending SSL_write retry.
+};
+
+struct Caps;
+
+/// First reason @a e cannot switch to kTLS TX, or Fallback::NONE.
+Fallback check_eligibility(const Eligibility &e, const Caps &c);
+
+/// Classify a TCP_ULP errno.
+Fallback classify_ulp_errno(int err);
+
+/// Count @a f in its fallback_* metric.
+void count_fallback(Fallback f);
+
+/// TLS record content type of an alert (RFC 8446 section 5.1).
+constexpr uint8_t RECORD_TYPE_ALERT = 21;
+/// A close_notify alert body: level warning, description close_notify (RFC 8446 section 6).
+constexpr uint8_t CLOSE_NOTIFY_ALERT[] = {1, 0};
+
+#if TS_HAS_ATS_KTLS
+/// TCP_ULP "tls"; returns 0 or errno.
+int enable_ulp(int fd);
+
+/// Whether a write on @a fd would not block, or would fail at once: either way no EPOLLOUT edge is due.
+bool write_ready(int fd);
+
+/// TLS_TX from @a ci; returns 0 or errno. The commit point: afterwards the kernel encrypts every write.
+int set_tx(int fd, const CryptoInfo &ci, size_t ci_len);
+
+enum class Control { OK, WOULD_BLOCK, ERROR };
+
+/// Send @a body as one record of @a type.
+Control send_control(int fd, uint8_t type, std::span<const uint8_t> body);
+
+/// send_control() with a close_notify alert.
+Control send_close_notify_record(int fd);
+
+/// TCP bytes queued but not yet sent (SIOCOUTQNSD), or -errno; kTLS's own queue is not counted.
+int unsent_bytes(int fd);
+#endif
+
+/// The largest TLS record payload (RFC 8446 section 5.1).
+constexpr uint16_t MAX_RECORD_PAYLOAD = 16384;
+
 /// Kernel capabilities, probed on loopback sockets by startup().
 struct Caps {
   bool ulp            = false; ///< TCP_ULP "tls" works.
@@ -109,15 +193,85 @@ struct Caps {
   {
     return tx13_aes128 || tx13_aes256 || tx13_chacha;
   }
+  /// The ciphers TLS_TX accepts, as a cipher set.
+  constexpr uint8_t
+  cipher_set() const
+  {
+    return static_cast<uint8_t>((tx13_aes128 ? cipher_bit(Cipher::AES_128_GCM) : 0) |
+                                (tx13_aes256 ? cipher_bit(Cipher::AES_256_GCM) : 0) |
+                                (tx13_chacha ? cipher_bit(Cipher::CHACHA20_POLY1305) : 0));
+  }
   bool operator==(const Caps &) const = default;
 };
 
-/// The last probe's capabilities; all false before the first probe or where ATS kTLS is not built.
+/// Who runs kTLS on new connections.
+enum class Mode : uint8_t { NONE, LIBRARY, ATS };
+
+/// The mode for proxy.config.ssl.ktls.enabled: the TLS library's own kTLS where it has one, else ATS-managed TX where built and
+/// the kernel @a c accepts a cipher of the set @a ciphers.
+constexpr Mode
+mode_for(bool enabled, bool library_ktls, bool ats_ktls, const Caps &c, uint8_t ciphers)
+{
+  if (!enabled) {
+    return Mode::NONE;
+  }
+  if (library_ktls) {
+    return Mode::LIBRARY;
+  }
+  return ats_ktls && c.ulp && (c.cipher_set() & ciphers) != 0 ? Mode::ATS : Mode::NONE;
+}
+
+/// The last probe's capabilities, with ulp cleared after disable_ulp(); all false before the first probe or where ATS kTLS is not
+/// built.
 Caps caps();
 
-/// Probe the kernel if @a wanted and the previous call was not, then log the capabilities; an unwanted call probes nothing and
-/// leaves caps() as the last probe found them. No-op where ATS kTLS is not built.
+/// Clear Caps::ulp after a runtime ENOENT from TCP_ULP, until restart.
+void disable_ulp();
+
+/// Probe the kernel if @a wanted and the previous call was not, then log the capabilities and publish the cap gauges; an unwanted
+/// call probes nothing and leaves caps() and the gauges as the last probe found them. No-op where ATS kTLS is not built.
 void startup(bool wanted);
+
+/// Metrics under proxy.process.ssl.ktls.
+struct Stats {
+  ts::Metrics::Counter::AtomicType *tx_switched                 = nullptr;
+  ts::Metrics::Counter::AtomicType *tx_switched_aes128          = nullptr;
+  ts::Metrics::Counter::AtomicType *tx_switched_aes256          = nullptr;
+  ts::Metrics::Counter::AtomicType *tx_switched_chacha          = nullptr;
+  ts::Metrics::Gauge::AtomicType   *tx_active                   = nullptr;
+  ts::Metrics::Counter::AtomicType *fallback_version            = nullptr;
+  ts::Metrics::Counter::AtomicType *fallback_cipher             = nullptr;
+  ts::Metrics::Counter::AtomicType *fallback_early_data         = nullptr;
+  ts::Metrics::Counter::AtomicType *fallback_record_size        = nullptr;
+  ts::Metrics::Counter::AtomicType *fallback_tunnel             = nullptr;
+  ts::Metrics::Counter::AtomicType *fallback_ulp_unavailable    = nullptr;
+  ts::Metrics::Counter::AtomicType *fallback_not_connected      = nullptr;
+  ts::Metrics::Counter::AtomicType *fallback_ulp_error          = nullptr;
+  ts::Metrics::Counter::AtomicType *fallback_tx_error           = nullptr;
+  ts::Metrics::Counter::AtomicType *fallback_flush              = nullptr;
+  ts::Metrics::Counter::AtomicType *switch_deferred             = nullptr;
+  ts::Metrics::Counter::AtomicType *peer_key_update             = nullptr;
+  ts::Metrics::Counter::AtomicType *peer_key_update_requested   = nullptr;
+  ts::Metrics::Counter::AtomicType *close_unexpected_bssl_write = nullptr;
+  ts::Metrics::Counter::AtomicType *close_forced                = nullptr;
+  ts::Metrics::Counter::AtomicType *close_notify_sent           = nullptr;
+  ts::Metrics::Counter::AtomicType *close_notify_eagain         = nullptr;
+  ts::Metrics::Counter::AtomicType *close_with_queue            = nullptr;
+  ts::Metrics::Gauge::AtomicType   *cap_ulp                     = nullptr;
+  ts::Metrics::Gauge::AtomicType   *cap_tx13_aes128             = nullptr;
+  ts::Metrics::Gauge::AtomicType   *cap_tx13_aes256             = nullptr;
+  ts::Metrics::Gauge::AtomicType   *cap_tx13_chacha             = nullptr;
+  ts::Metrics::Gauge::AtomicType   *cap_tx_rekey                = nullptr;
+  ts::Metrics::Gauge::AtomicType   *cap_tx_max_payload          = nullptr;
+  ts::Metrics::Gauge::AtomicType   *cap_cmsg_flush              = nullptr;
+  ts::Metrics::Gauge::AtomicType   *cap_probed                  = nullptr;
+};
+
+extern Stats stats;
+
+/// Register the metrics where ATS kTLS is built, publishing the last probe's capabilities; called once from
+/// SSLInitializeStatistics().
+void register_stats();
 
 namespace detail
 {

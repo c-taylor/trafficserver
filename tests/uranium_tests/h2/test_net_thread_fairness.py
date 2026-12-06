@@ -32,6 +32,7 @@ from pathlib import Path
 import psutil
 import pytest
 from tools.uranium.services import ATS, ATSFactory, CommandResult, ProcessService, ServiceFactory
+from uranium_tests.tls.ktls.ktls_helpers import LINUX_KTLS, metric, skip_without_ktls, tls_library_is
 
 CLIENT = Path(__file__).with_name("fairness_client.py")
 ORIGIN = Path(__file__).with_name("fairness_origin.py")
@@ -373,6 +374,23 @@ def test_net_thread_fairness(ats_factory: ATSFactory, services: ServiceFactory, 
     """
     require_cpus()
     check_fairness(Fairness(ats_factory, services, transport == "tls", records))
+
+
+@LINUX_KTLS
+def test_net_thread_fairness_ktls(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """Probe latency under bulk load with kTLS TX on every connection, so the kernel encrypts inside sendmsg().
+
+    :param ats_factory: Proxy factory.
+    :param services: Origin and client factory.
+    """
+    require_cpus()
+    if not tls_library_is(ats_factory, "BoringSSL"):
+        pytest.skip("ATS-managed kTLS needs a BoringSSL build")
+    fair = Fairness(ats_factory, services, True, {"proxy.config.ssl.ktls.enabled": 1})
+    skip_without_ktls(fair.ats)
+    check_fairness(fair)
+    # Every inbound TLS connection switched to the kernel.
+    assert metric(fair.ats, "tx_switched") == metric(fair.ats, "proxy.process.ssl.total_success_handshake_count_in")
 
 
 @pytest.mark.manual(reason="a measurement with no bound; add -rP or -s to see its numbers")
