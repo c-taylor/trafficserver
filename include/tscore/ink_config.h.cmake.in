@@ -178,6 +178,7 @@ const int DEFAULT_STACKSIZE = @DEFAULT_STACK_SIZE@;
 #cmakedefine01 TS_HAS_VERIFY_CERT_STORE
 #cmakedefine01 TS_HAS_TLS_SESSION_TICKET
 #cmakedefine01 TS_HAS_TLS_EARLY_DATA
+#cmakedefine01 TS_HAS_ATS_KTLS
 // TODO(cmcfarlen): Verify use of below in iocore/net/SSLNetVConnection (redunant)
 #cmakedefine01 HAVE_SSL_READ_EARLY_DATA
 #cmakedefine HAVE_SSL_SET_MAX_EARLY_DATA
