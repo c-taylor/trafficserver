@@ -238,8 +238,12 @@ namespace
 Switched
 try_enable_tx(SSL *ssl, int fd, const SwitchInput &in, ConnState &st)
 {
-  // Decided per connection at the handshake's end; a deferred switch is dropped once kTLS is disabled.
-  if (SSLConfigParams::ktls_mode.load(std::memory_order_relaxed) != Mode::ATS || ssl == nullptr) {
+  // Decided per connection at the handshake's end, sni.yaml first; a deferred switch is dropped once kTLS is disabled.
+  const Policy policy = SSLConfigParams::ktls_policy.load(std::memory_order_relaxed);
+  if (policy.for_connection(in.sni) != Mode::ATS || ssl == nullptr) {
+    if (policy.sni_disabled(in.sni)) {
+      Metrics::Counter::increment(stats.sni_disabled);
+    }
     st.state = ConnState::State::OFF;
     return {};
   }

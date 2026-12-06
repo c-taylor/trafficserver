@@ -80,6 +80,8 @@ Configuration
   connection's socket is held while the kernel sends its last records, and, in
   Debug builds, :ts:cv:`proxy.config.ssl.ktls.test_fault`. The CMake option
   ``ENABLE_ATS_KTLS`` (default ``ON``) builds it.
+* :file:`sni.yaml`: added ``ktls`` to turn kernel TLS on or off per server name,
+  overriding :ts:cv:`proxy.config.ssl.ktls.enabled`.
 * :file:`ip_allow.yaml` denies inbound ``CONNECT`` from every client address
   except ``127.0.0.1`` and ``::1`` by default. See
   :ref:`allowing CONNECT from client networks <ip-allow-forward-proxy-connect>`.
@@ -108,6 +110,8 @@ Metrics
   switches per cipher, live connections, fallbacks by reason, peer KeyUpdates,
   forced closes, close_notify, record flushes, sockets held at close, and the
   ``cap`` gauges of the kernel's probed capabilities. See :ref:`admin-stats-ssl-ktls`.
+* Added :ts:stat:`proxy.process.ssl.ktls.sni_disabled`, counting connections
+  whose :file:`sni.yaml` entry turns kernel TLS off.
 
 Performance
 -----------

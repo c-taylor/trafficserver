@@ -29,6 +29,7 @@ def main() -> None:
     parser.add_argument("port", type=int)
     parser.add_argument("path")
     parser.add_argument("--host", default="ktls.example")
+    parser.add_argument("--sni", default="", help="server name to send; empty sends --host")
     parser.add_argument("--close", action="store_true", help="send Connection: close and wait for the end of the connection")
     parser.add_argument("--post", type=int, default=0, help="POST a body of this many bytes rather than GET")
     parser.add_argument("--after-wait", type=float, default=2, help="seconds to wait for EOF after close_notify")
@@ -43,7 +44,7 @@ def main() -> None:
     context.verify_mode = ssl.CERT_NONE
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
-    tls = context.wrap_bio(incoming, outgoing, server_hostname=args.host)
+    tls = context.wrap_bio(incoming, outgoing, server_hostname=args.sni or args.host)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     if args.rcvbuf:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, args.rcvbuf)

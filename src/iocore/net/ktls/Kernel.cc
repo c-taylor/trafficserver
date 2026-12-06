@@ -650,6 +650,7 @@ register_stats()
   stats.fallback_tx_error           = C::createPtr("proxy.process.ssl.ktls.fallback_tx_error");
   stats.fallback_flush              = C::createPtr("proxy.process.ssl.ktls.fallback_flush");
   stats.switch_deferred             = C::createPtr("proxy.process.ssl.ktls.switch_deferred");
+  stats.sni_disabled                = C::createPtr("proxy.process.ssl.ktls.sni_disabled");
   stats.peer_key_update             = C::createPtr("proxy.process.ssl.ktls.peer_key_update");
   stats.peer_key_update_requested   = C::createPtr("proxy.process.ssl.ktls.peer_key_update_requested");
   stats.close_unexpected_bssl_write = C::createPtr("proxy.process.ssl.ktls.close_unexpected_bssl_write");
