@@ -29,6 +29,7 @@
    SSL Configurations
  ****************************************************************************/
 
+#include "BIO_fastopen.h"
 #include "P_SSLCertLookup.h"
 #include "P_SSLClientUtils.h"
 #include "P_SSLConfig.h"
@@ -81,6 +82,7 @@ init_ssl_ctx_func  SSLConfigParams::init_ssl_ctx_cb                  = nullptr;
 load_ssl_file_func SSLConfigParams::load_ssl_file_cb                 = nullptr;
 swoc::IPRangeSet  *SSLConfigParams::proxy_protocol_ip_addrs          = nullptr;
 bool               SSLConfigParams::ssl_ktls_enabled                 = false;
+std::atomic<bool>  SSLConfigParams::ssl_write_msg_more{false};
 
 const uint32_t EARLY_DATA_DEFAULT_SIZE                         = 16384;
 uint32_t       SSLConfigParams::server_max_early_data          = 0;
@@ -95,6 +97,7 @@ namespace
 DbgCtl dbg_ctl_ssl_load{"ssl_load"};
 DbgCtl dbg_ctl_ssl_config_updateCTX{"ssl_config_updateCTX"};
 DbgCtl dbg_ctl_ssl_client_ctx{"ssl_client_ctx"};
+DbgCtl dbg_ctl_net_write_more{"net_write_more"};
 
 } // end anonymous namespace
 
@@ -647,6 +650,28 @@ SSLConfigParams::initialize(ConfigContext ctx)
     CfgLoadLog(ctx, DL_Error, "kTLS configured but not supported by OpenSSL library");
   }
 #endif
+
+  bool write_msg_more = RecGetRecordInt("proxy.config.ssl.server.write_msg_more").value_or(0);
+#ifndef MSG_MORE
+  if (write_msg_more) {
+    CfgLoadLog(ctx, DL_Warning, "proxy.config.ssl.server.write_msg_more is set but MSG_MORE is not available; ignoring");
+    write_msg_more = false;
+  }
+#endif
+  if (write_msg_more && !BIO_fastopen_more_flag_supported()) {
+    CfgLoadLog(ctx, DL_Warning, "proxy.config.ssl.server.write_msg_more is set but the TLS library lacks BIO ex-data; ignoring");
+    write_msg_more = false;
+  }
+#ifdef SSL_OP_ENABLE_KTLS
+  // Library kTLS needs the library's own socket BIO.
+  if (write_msg_more && ssl_ktls_enabled) {
+    CfgLoadLog(ctx, DL_Warning, "proxy.config.ssl.server.write_msg_more is ignored whilst proxy.config.ssl.ktls.enabled is set");
+    write_msg_more = false;
+  }
+#endif
+  // One store, which net threads read as connections start.
+  ssl_write_msg_more.store(write_msg_more, std::memory_order_relaxed);
+  Dbg(dbg_ctl_net_write_more, "proxy.config.ssl.server.write_msg_more=%d for new connections", write_msg_more);
 
   ssl_allow_client_renegotiation = RecGetRecordInt("proxy.config.ssl.allow_client_renegotiation").value_or(0);
 

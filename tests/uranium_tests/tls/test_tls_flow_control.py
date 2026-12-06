@@ -48,12 +48,13 @@ def configure_server(services: ServiceFactory) -> OriginServer:
     return server
 
 
-def configure_ats(ats_factory: ATSFactory, *, _server: OriginServer, use_remap: bool) -> ATS:
+def configure_ats(ats_factory: ATSFactory, *, _server: OriginServer, use_remap: bool, _write_msg_more: int) -> ATS:
     """Enable small HTTP tunnel flow-control watermarks over TLS.
 
     :param _server: Test-local server configured by the test.
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param use_remap: Enable flow control and set its watermarks on the remap rule.
+    :param _write_msg_more: proxy.config.ssl.server.write_msg_more.
     """
 
     ats = ats_factory.create("ts", enable_tls=True, enable_cache=False)
@@ -87,6 +88,7 @@ def configure_ats(ats_factory: ATSFactory, *, _server: OriginServer, use_remap: 
             "proxy.config.http.flow_control.enabled": int(not use_remap),
             "proxy.config.http.flow_control.high_water": high_water,
             "proxy.config.http.flow_control.low_water": low_water,
+            "proxy.config.ssl.server.write_msg_more": _write_msg_more,
         }
     )
     return ats
@@ -116,16 +118,23 @@ def configure_client(services: ServiceFactory, *, _ats: ATS) -> ProcessService:
     )
 
 
+@pytest.mark.parametrize(
+    "write_msg_more",
+    (0, pytest.param(1, marks=pytest.mark.skipif(not sys.platform.startswith("linux"), reason="MSG_MORE is Linux-only"))),
+)
 @pytest.mark.parametrize("use_remap", (False, True), ids=("global", "remap"))
-def test_tls_flow_control(ats_factory: ATSFactory, services: ServiceFactory, use_remap: bool) -> None:
-    """TLS tunnel flow control throttles safely without stalling delivery.
+def test_tls_flow_control(ats_factory: ATSFactory, services: ServiceFactory, use_remap: bool, write_msg_more: int) -> None:
+    """TLS tunnel flow control throttles safely without stalling delivery, with or without MSG_MORE corking.
+
+    Corking must not change a WANT_WRITE retry, which the slow reader forces.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
     :param use_remap: Configure transaction flow control through the remap rule.
+    :param write_msg_more: proxy.config.ssl.server.write_msg_more.
     """
     _server = configure_server(services)
-    _ats = configure_ats(ats_factory, _server=_server, use_remap=use_remap)
+    _ats = configure_ats(ats_factory, _server=_server, use_remap=use_remap, _write_msg_more=write_msg_more)
     _client = configure_client(services, _ats=_ats)
 
     _server.start()
