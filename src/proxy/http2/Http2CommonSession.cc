@@ -27,6 +27,7 @@
 namespace
 {
 DbgCtl dbg_ctl_http2_cs{"http2_cs"};
+DbgCtl dbg_ctl_net_write_more{"net_write_more"};
 
 #define REMEMBER(e, r)                          \
   {                                             \
@@ -147,44 +148,103 @@ Http2CommonSession::set_half_close_local_flag(bool flag)
   half_close_local = flag;
 }
 
+// Http2CommonSession as http2_flush() sees it.
+struct Http2CommonSession::FlushOps {
+  Http2CommonSession &s;
+
+  uint32_t
+  flush_pending() const
+  {
+    return s._pending_sending_data_size;
+  }
+  uint32_t
+  flush_threshold() const
+  {
+    return s._write_size_threshold;
+  }
+  bool
+  flush_cork_enabled() const
+  {
+    return Http2::cork_enabled != 0;
+  }
+  bool
+  flush_intent_more() const
+  {
+    return s._write_more;
+  }
+  bool
+  flush_priority_queued() const
+  {
+    return s.connection_state.priority_pass_queued();
+  }
+  bool
+  flush_buffer_empty()
+  {
+    return !s._write_buffer_reader->is_read_avail_more_than(0);
+  }
+  void
+  cancel_cork_timer()
+  {
+    s.connection_state.cancel_cork_timer();
+  }
+  void
+  handed_off()
+  {
+    s._pending_sending_data_size = 0;
+    s._write_buffer_last_flush   = ink_get_hrtime();
+  }
+  void
+  set_intent_more(bool more, Http2FlushEvent event)
+  {
+    s._set_write_more(more, event);
+  }
+  void
+  write_reenable()
+  {
+    s.write_reenable();
+  }
+  void
+  arm_cork_timer()
+  {
+    s.connection_state.arm_cork_timer();
+  }
+};
+
 int64_t
-Http2CommonSession::xmit(const Http2TxFrame &frame, bool flush)
+Http2CommonSession::xmit(const Http2TxFrame &frame, bool flush, bool more_ready)
 {
   int64_t len                       = frame.write_to(this->write_buffer);
   this->_pending_sending_data_size += len;
   // Flush if we already use half of the buffer to avoid adding a new block to the chain.
   // A frame size can be 16MB at maximum so blocks can be added, but that's fine.
   // Otherwise pending frames are flushed when their stream ends or is blocked, or by the cork timer once it runs dry.
-  if (flush || this->_pending_sending_data_size >= this->_write_size_threshold) {
-    this->flush();
-  }
+  FlushOps ops{*this};
+  http2_flush(ops, Http2FlushEvent::FRAME_WRITTEN, flush, more_ready);
 
   return len;
 }
 
 void
-Http2CommonSession::flush()
+Http2CommonSession::flush(Http2FlushEvent event)
 {
-  if (this->_pending_sending_data_size > 0) {
-    // Nothing is left for the cork timer.
-    this->connection_state.cancel_cork_timer();
-    this->_pending_sending_data_size = 0;
-    this->_write_buffer_last_flush   = ink_get_hrtime();
-    write_reenable();
-  }
+  // Only xmit() knows whether a written frame must go now and whether its stream has more ready.
+  ink_assert(event != Http2FlushEvent::FRAME_WRITTEN);
+  static_assert(Http2FlushSession<FlushOps>);
+  FlushOps ops{*this};
+  http2_flush(ops, event, false, false);
 }
 
 void
-Http2CommonSession::flush_or_arm_cork()
+Http2CommonSession::_set_write_more(bool more, Http2FlushEvent event)
 {
-  if (this->_pending_sending_data_size == 0) {
+  if (more == this->_write_more) {
     return;
   }
-  // Hold the frames up to cork.timeout for more data.
-  if (Http2::cork_enabled) {
-    this->connection_state.arm_cork_timer();
-  } else {
-    this->flush();
+  this->_write_more = more;
+  Dbg(dbg_ctl_net_write_more, "intent event=%s more=%d session=%" PRId64, http2_flush_event_name(event), more,
+      this->get_connection_id());
+  if (NetVConnection *vc = this->get_netvc(); vc != nullptr) {
+    vc->set_write_more(more);
   }
 }
 

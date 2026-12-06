@@ -35,41 +35,55 @@ TEST_CASE("TLS cork slicing", "[tls_cork_slice]")
 {
   SECTION("Writes before the pass's last are corked whole")
   {
-    CHECK(tls_cork_slice(MAX, 0, 3 * MAX, false, false) == TLSCorkSlice{MAX, true});
-    CHECK(tls_cork_slice(2 * MAX + 1, 0, 3 * MAX, false, false) == TLSCorkSlice{2 * MAX + 1, true});
+    CHECK(tls_cork_slice(MAX, 0, 3 * MAX, false, false, false) == TLSCorkSlice{MAX, true});
+    CHECK(tls_cork_slice(2 * MAX + 1, 0, 3 * MAX, false, false, false) == TLSCorkSlice{2 * MAX + 1, true});
   }
   SECTION("A last write of at most one record pushes")
   {
-    CHECK(tls_cork_slice(1, 0, 1, false, false) == TLSCorkSlice{1, false});
-    CHECK(tls_cork_slice(MAX, 0, MAX, false, false) == TLSCorkSlice{MAX, false});
-    CHECK(tls_cork_slice(MAX, 2 * MAX, 3 * MAX, false, false) == TLSCorkSlice{MAX, false});
+    CHECK(tls_cork_slice(1, 0, 1, false, false, false) == TLSCorkSlice{1, false});
+    CHECK(tls_cork_slice(MAX, 0, MAX, false, false, false) == TLSCorkSlice{MAX, false});
+    CHECK(tls_cork_slice(MAX, 2 * MAX, 3 * MAX, false, false, false) == TLSCorkSlice{MAX, false});
   }
   SECTION("A longer last write is cut to whole records, corked, leaving the final record to push")
   {
-    CHECK(tls_cork_slice(MAX + 1, 0, MAX + 1, false, false) == TLSCorkSlice{MAX, true});
-    CHECK(tls_cork_slice(1, MAX, MAX + 1, false, false) == TLSCorkSlice{1, false});
-    CHECK(tls_cork_slice(2 * MAX, 0, 2 * MAX, false, false) == TLSCorkSlice{MAX, true});
-    CHECK(tls_cork_slice(MAX, MAX, 2 * MAX, false, false) == TLSCorkSlice{MAX, false});
-    CHECK(tls_cork_slice(2 * MAX + 1, 0, 2 * MAX + 1, false, false) == TLSCorkSlice{2 * MAX, true});
+    CHECK(tls_cork_slice(MAX + 1, 0, MAX + 1, false, false, false) == TLSCorkSlice{MAX, true});
+    CHECK(tls_cork_slice(1, MAX, MAX + 1, false, false, false) == TLSCorkSlice{1, false});
+    CHECK(tls_cork_slice(2 * MAX, 0, 2 * MAX, false, false, false) == TLSCorkSlice{MAX, true});
+    CHECK(tls_cork_slice(MAX, MAX, 2 * MAX, false, false, false) == TLSCorkSlice{MAX, false});
+    CHECK(tls_cork_slice(2 * MAX + 1, 0, 2 * MAX + 1, false, false, false) == TLSCorkSlice{2 * MAX, true});
   }
   SECTION("A retry keeps its length and pushes only at the end of the pass")
   {
-    CHECK(tls_cork_slice(2 * MAX + 1, 0, 2 * MAX + 1, true, false) == TLSCorkSlice{2 * MAX + 1, false});
-    CHECK(tls_cork_slice(2 * MAX + 1, 0, 3 * MAX, true, false) == TLSCorkSlice{2 * MAX + 1, true});
+    CHECK(tls_cork_slice(2 * MAX + 1, 0, 2 * MAX + 1, true, false, false) == TLSCorkSlice{2 * MAX + 1, false});
+    CHECK(tls_cork_slice(2 * MAX + 1, 0, 3 * MAX, true, false, false) == TLSCorkSlice{2 * MAX + 1, true});
   }
-  SECTION("Packet-sized records are never corked")
+  SECTION("Packet-sized records are never corked, whatever the intent")
   {
     for (bool retry : {false, true}) {
-      CHECK(tls_cork_slice(2 * MAX + 1, 0, 2 * MAX + 1, retry, true) == TLSCorkSlice{2 * MAX + 1, false});
-      CHECK(tls_cork_slice(SSL_DEF_TLS_RECORD_SIZE, 0, 3 * MAX, retry, true) == TLSCorkSlice{SSL_DEF_TLS_RECORD_SIZE, false});
+      for (bool more : {false, true}) {
+        CHECK(tls_cork_slice(2 * MAX + 1, 0, 2 * MAX + 1, retry, more, true) == TLSCorkSlice{2 * MAX + 1, false});
+        CHECK(tls_cork_slice(SSL_DEF_TLS_RECORD_SIZE, 0, 3 * MAX, retry, more, true) ==
+              TLSCorkSlice{SSL_DEF_TLS_RECORD_SIZE, false});
+      }
     }
+  }
+  SECTION("Under write intent the last write is corked whole, retry or not")
+  {
+    for (bool retry : {false, true}) {
+      CHECK(tls_cork_slice(1, 0, 1, retry, true, false) == TLSCorkSlice{1, true});
+      CHECK(tls_cork_slice(MAX, 0, MAX, retry, true, false) == TLSCorkSlice{MAX, true});
+      CHECK(tls_cork_slice(2 * MAX + 1, 0, 2 * MAX + 1, retry, true, false) == TLSCorkSlice{2 * MAX + 1, true});
+      CHECK(tls_cork_slice(MAX, 2 * MAX, 3 * MAX, retry, true, false) == TLSCorkSlice{MAX, true});
+    }
+    // Writes before the pass's last are unchanged.
+    CHECK(tls_cork_slice(2 * MAX + 1, 0, 3 * MAX, false, true, false) == TLSCorkSlice{2 * MAX + 1, true});
   }
   SECTION("The cut grows with the last write and leaves one record or less")
   {
     int64_t previous = 0;
     int64_t bad_len  = 0;
     for (int64_t len = 1; len <= 4 * MAX + 1 && bad_len == 0; ++len) {
-      const TLSCorkSlice cork = tls_cork_slice(len, 0, len, false, false);
+      const TLSCorkSlice cork = tls_cork_slice(len, 0, len, false, false, false);
       const int64_t      rest = len - cork.len;
       if (cork.len < previous || rest < 0 || rest > MAX || cork.more != (rest > 0)) {
         bad_len = len;

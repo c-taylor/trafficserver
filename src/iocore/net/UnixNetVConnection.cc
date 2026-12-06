@@ -46,6 +46,7 @@ namespace
 DbgCtl dbg_ctl_socket{"socket"};
 DbgCtl dbg_ctl_inactivity_cop{"inactivity_cop"};
 DbgCtl dbg_ctl_iocore_net{"iocore_net"};
+DbgCtl dbg_ctl_net_write_more{"net_write_more"};
 
 } // end anonymous namespace
 
@@ -739,6 +740,9 @@ UnixNetVConnection::net_write_io(NetHandler *nh)
   } else {                                          // Wrote data.  Finished without error
     int wbe_event = this->write_buffer_empty_event; // save so we can clear if needed.
 
+    // A pass that empties the buffer without write intent ends with a send that pushes.
+    ink_assert(this->_write_more || buf.reader()->is_read_avail_more_than(0) || !this->_write_corked_tail);
+
     // If the empty write buffer trap is set, clear it.
     if (!(buf.reader()->is_read_avail_more_than(0))) {
       this->write_buffer_empty_event = 0;
@@ -810,6 +814,9 @@ UnixNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &bu
   int64_t         r            = 0;
   int64_t         try_to_write = 0;
   IOBufferReader *tmp_reader   = buf.reader()->clone();
+#if defined(MSG_MORE) && defined(TCP_CORK)
+  const bool corks = this->_cork_mode() == CorkMode::PLAIN;
+#endif
 
   do {
     IOVec    tiovec[NET_MAX_IOV];
@@ -864,6 +871,11 @@ UnixNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &bu
       Metrics::Counter::increment(net_rsb.fastopen_attempts);
       flags = MSG_FASTOPEN;
     }
+#if defined(MSG_MORE) && defined(TCP_CORK)
+    if (plain_msg_more(corks, this->_write_more, total_written, try_to_write, towrite)) {
+      flags |= MSG_MORE;
+    }
+#endif
     r = con.sock.sendmsg(&msg, flags);
     if (!this->con.is_connected && this->options.f_tcp_fastopen) {
       if (r < 0) {
@@ -879,6 +891,9 @@ UnixNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &bu
     if (r > 0) {
       buf.reader()->consume(r);
       total_written += r;
+#if defined(MSG_MORE) && defined(TCP_CORK)
+      this->_write_corked_tail = (flags & MSG_MORE) != 0;
+#endif
     }
 
     Metrics::Counter::increment(net_rsb.calls_to_write);
@@ -889,6 +904,67 @@ UnixNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &bu
   needs |= EVENTIO_WRITE;
 
   return r;
+}
+
+void
+UnixNetVConnection::set_write_more(bool more)
+{
+  this->_write_more = more;
+  if (more) {
+    return;
+  }
+  IOBufferReader *reader = this->write.vio.get_reader();
+  const bool      queued = reader != nullptr && reader->is_read_avail_more_than(0);
+  if (this->_write_corked_tail && this->_cork_mode() != CorkMode::NONE) {
+    if (queued) {
+      // The pass that writes it ends with a send without MSG_MORE, which pushes the tail.
+      Dbg(dbg_ctl_net_write_more, "push left to queued pass fd=%d", this->con.sock.get_fd());
+    } else {
+      this->_push_corked_tail();
+    }
+  }
+}
+
+UnixNetVConnection::CorkMode
+UnixNetVConnection::_cork_mode()
+{
+  return this->_plain_msg_more ? CorkMode::PLAIN : CorkMode::NONE;
+}
+
+void
+UnixNetVConnection::_latch_write_msg_more()
+{
+  this->_plain_msg_more = net_write_msg_more.load(std::memory_order_relaxed) && !ats_is_unix(&this->con.addr);
+  if (this->_plain_msg_more) {
+    Dbg(dbg_ctl_net_write_more, "net.write_msg_more latched fd=%d peer_port=%u", this->con.sock.get_fd(),
+        ats_ip_port_host_order(&this->con.addr));
+  }
+}
+
+int
+push_corked_tail(int fd)
+{
+#if defined(MSG_MORE) && defined(TCP_CORK)
+  int off = 0;
+  return safe_setsockopt(fd, IPPROTO_TCP, TCP_CORK, &off, sizeof(off)) < 0 ? -errno : 0;
+#else
+  (void)fd;
+  return -ENOTSUP;
+#endif
+}
+
+void
+UnixNetVConnection::_push_corked_tail()
+{
+#if defined(MSG_MORE) && defined(TCP_CORK)
+  // Clearing TCP_CORK calls tcp_push_pending_frames(); It leaves the socket's options unchanged unless TCP_CORK was set.
+  if (const int err = push_corked_tail(this->con.sock.get_fd()); err < 0) {
+    Dbg(dbg_ctl_net_write_more, "push corked tail failed fd=%d errno=%d", this->con.sock.get_fd(), -err);
+  } else {
+    Dbg(dbg_ctl_net_write_more, "push corked tail with TCP_CORK fd=%d", this->con.sock.get_fd());
+  }
+#endif
+  this->_write_corked_tail = false;
 }
 
 void
@@ -988,6 +1064,7 @@ UnixNetVConnection::acceptEvent(int /* event ATS_UNUSED */, Event *e)
   NetHandler *h = get_NetHandler(t);
 
   thread = t;
+  this->_latch_write_msg_more();
 
   // Send this NetVC to NetHandler and start to polling read & write event.
   if (h->startIO(this) < 0) {
@@ -1107,6 +1184,7 @@ UnixNetVConnection::populate(Connection &con_in, Continuation *c, void * /* arg 
   this->con.move(con_in);
   this->mutex  = c->mutex;
   this->thread = this_ethread();
+  this->_latch_write_msg_more();
 
   EThread    *t = this_ethread();
   NetHandler *h = get_NetHandler(t);
@@ -1180,6 +1258,8 @@ UnixNetVConnection::connectUp(EThread *t, int fd)
     con.is_connected = true;
     con.is_bound     = true;
   }
+
+  this->_latch_write_msg_more();
 
   // Must connect after EventIO::Start() to avoid a race condition
   // when edge triggering is used.
@@ -1264,9 +1344,12 @@ UnixNetVConnection::clear()
     read.vio.buffer.clear();
     write.vio.buffer.clear();
   }
-  closed         = 0;
-  netvc_context  = NET_VCONNECTION_UNSET;
-  _client_exempt = false;
+  closed             = 0;
+  netvc_context      = NET_VCONNECTION_UNSET;
+  _client_exempt     = false;
+  _plain_msg_more    = false;
+  _write_more        = false;
+  _write_corked_tail = false;
   ink_assert(!read.ready_link.prev && !read.ready_link.next);
   ink_assert(!read.enable_link.next);
   ink_assert(!write.ready_link.prev && !write.ready_link.next);

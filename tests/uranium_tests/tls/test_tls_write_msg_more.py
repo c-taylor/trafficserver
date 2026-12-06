@@ -16,7 +16,8 @@
 """proxy.config.ssl.server.write_msg_more: Inbound TLS connections cork all but the last record of each write pass.
 
 Debug lines are the oracle: net_write_more logs "cork BIO" once per connection that corks, and v_ssl logs every SSL_write as
-"l=<length> left=<bytes left in the pass> retry=<0|1> more=<0|1>".
+"l=<length> left=<bytes left in the pass> retry=<0|1> more=<0|1>". HTTP/2's write intent, logged by net_write_more as
+"intent event=<flush event> more=<0|1>", corks a pass's last record too whilst more data is ready.
 """
 
 import hashlib
@@ -34,6 +35,7 @@ from tools.uranium.services import (
     debug_lines,
     debug_records,
     record_default,
+    record_range,
     wait_for_debug_lines,
 )
 from uranium_tests.tls.openssl_ktls import kernel_has_ulp, openssl_cli_has_ktls, openssl_release, ss_sees_ulp, tx_conf
@@ -53,6 +55,13 @@ RECORD_CLIENT = Path(__file__).with_name("tls_record_log_client.py")
 STALL_S = 1.0  # A stall guard on body time; The debug lines prove the mechanism.
 CORK_BIO = r"cork BIO fd=\d+"
 WRITE_LINE = re.compile(r"\bl=(\d+) left=(\d+) retry=([01]) more=([01])")
+INTENT = re.compile(r"intent event=(\w+) more=([01])")
+# Set so the HTTP/2 write size threshold is known.
+WRITE_BLOCK = 262144
+WRITE_FRACTION = 0.5
+SIZE_THRESHOLD = int(WRITE_BLOCK * WRITE_FRACTION)
+WATER_MARK = "proxy.config.http2.default_buffer_water_mark"
+LOW_WATER_MARK = 1024  # The range minimum: Every DATA frame after the first finds the write buffer at high water.
 
 
 def body_of(length: int) -> str:
@@ -213,6 +222,59 @@ def test_tls_write_msg_more_engages(
         assert not long_last, long_last[:10]
     else:
         assert not corked, corked[:10]
+
+
+@pytest.mark.parametrize(
+    ("water_mark", "hand_off"),
+    (
+        pytest.param(LOW_WATER_MARK, "HIGH_WATER", id="below-one-frame"),
+        pytest.param(2 * SIZE_THRESHOLD, "FRAME_WRITTEN", id="above-size-threshold"),
+    ),
+)
+def test_tls_write_msg_more_intent(
+    ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, water_mark: int, hand_off: str
+) -> None:
+    """HTTP/2 from cache: A hand-off with more to come corks the pass's last record too, and END_STREAM pushes the final one.
+
+    :param ats_factory: Proxy factory.
+    :param services: Origin factory.
+    :param curl: Curl runner.
+    :param water_mark: proxy.config.http2.default_buffer_water_mark.
+    :param hand_off: The flush event that first hands off with more to come: High water, or the write size threshold.
+    """
+    origin = configure_origin(services, {"/large": LARGE})
+    ats = configure_ats(
+        ats_factory,
+        origin,
+        {
+            RECORD: 1,
+            "proxy.config.ssl.max_record_size": 0,
+            "proxy.config.http2.write_buffer_block_size": WRITE_BLOCK,
+            "proxy.config.http2.write_size_threshold": WRITE_FRACTION,
+            WATER_MARK: water_mark,
+            **debug_records("v_ssl|net_write_more"),
+        },
+    )
+    origin.start()
+    ats.start()
+    low, high = record_range(ats, WATER_MARK)
+    assert low <= water_mark <= high
+    fetch(curl, ats, "/large", LARGE, "--http2")
+    # The cache hit has the whole object ready, so every hand-off has more to come.
+    writes_before = len(debug_lines(ats, WRITE_LINE.pattern))
+    intents_before = len(debug_lines(ats, INTENT.pattern))
+    fetch(curl, ats, "/large", LARGE, "--http2")
+
+    changes = [INTENT.search(line).groups() for line in debug_lines(ats, INTENT.pattern)[intents_before:]]
+    assert changes and changes[0] == (hand_off, "1"), changes
+    # END_STREAM pushes.
+    assert changes[-1] == ("FRAME_WRITTEN", "0"), changes
+    writes = [WRITE_LINE.search(line) for line in debug_lines(ats, WRITE_LINE.pattern)[writes_before:]]
+    # A pass's last SSL_write, corked: Only write intent does that.
+    intent_corked = [w.group(0) for w in writes if w.group(4) == "1" and w.group(1) == w.group(2)]
+    assert intent_corked, "no pass ended corked"
+    # The response's final record was written without MSG_MORE.
+    assert writes[-1].group(4) == "0", writes[-1].group(0)
 
 
 def test_write_msg_more_default(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:

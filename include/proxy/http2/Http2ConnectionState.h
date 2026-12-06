@@ -160,6 +160,7 @@ public:
   void                     schedule_stream_to_send_data_frames(Http2Stream *stream);
   void                     arm_cork_timer();
   void                     cancel_cork_timer();
+  bool                     priority_pass_queued() const;
   void                     send_data_frames(Http2Stream *stream);
   Http2SendDataFrameResult send_a_data_frame(Http2Stream *stream, size_t &payload_length);
   void                     send_headers_frame(Http2Stream *stream);
@@ -593,6 +594,13 @@ inline bool
 Http2ConnectionState::is_state_closed() const
 {
   return session == nullptr || fini_received;
+}
+
+// _priority_event: main_event_handler clears it as its own PRIO event starts.
+inline bool
+Http2ConnectionState::priority_pass_queued() const
+{
+  return _priority_event != nullptr;
 }
 
 inline bool

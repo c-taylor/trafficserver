@@ -652,7 +652,7 @@ SSLConfigParams::initialize(ConfigContext ctx)
 #endif
 
   bool write_msg_more = RecGetRecordInt("proxy.config.ssl.server.write_msg_more").value_or(0);
-#ifndef MSG_MORE
+#if !defined(MSG_MORE) || !defined(TCP_CORK)
   if (write_msg_more) {
     CfgLoadLog(ctx, DL_Warning, "proxy.config.ssl.server.write_msg_more is set but MSG_MORE is not available; ignoring");
     write_msg_more = false;

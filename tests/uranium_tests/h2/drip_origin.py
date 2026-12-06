@@ -31,9 +31,10 @@ def send_first(conn: socket.socket, first: int, drip_bytes: int, drip_interval: 
     if not drip_bytes:
         conn.sendall(b"a" * first)
         return
-    for offset in range(0, first, drip_bytes):
-        if offset:
-            time.sleep(drip_interval)
+    # Chunk i leaves drip_interval x i after the first, so a slow send or sleep does not delay the rest.
+    start = time.monotonic()
+    for i, offset in enumerate(range(0, first, drip_bytes)):
+        time.sleep(max(0.0, start + i * drip_interval - time.monotonic()))
         conn.sendall(b"a" * min(drip_bytes, first - offset))
 
 

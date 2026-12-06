@@ -19,6 +19,8 @@ import shlex
 import re
 import sys
 
+import pytest
+
 from tools.uranium.services import (
     ATS,
     ATSFactory,
@@ -94,7 +96,13 @@ def configure_dns(services: ServiceFactory) -> DNSServer:
 
 
 def configure_ats(
-    ats_factory: ATSFactory, *, _dns: DNSServer, _server_bar: OriginServer, _server_foo: OriginServer, _split_port: int
+    ats_factory: ATSFactory,
+    *,
+    _dns: DNSServer,
+    _server_bar: OriginServer,
+    _server_foo: OriginServer,
+    _split_port: int,
+    _write_msg_more: int,
 ) -> ATS:
     """Configure SNI tunnel routes and the dynamic-port restrictions.
 
@@ -102,6 +110,7 @@ def configure_ats(
     :param _server_bar: Test-local server bar configured by the test.
     :param _server_foo: Test-local server foo configured by the test.
     :param _split_port: Test-local split port configured by the test.
+    :param _write_msg_more: proxy.config.net.write_msg_more and proxy.config.ssl.server.write_msg_more.
     :param ats_factory: Factory for isolated Traffic Server instances.
     """
 
@@ -132,6 +141,8 @@ def configure_ats(
             "proxy.config.diags.debug.tags": "http|ssl|proxyprotocol",
             "proxy.config.dns.nameservers": f"127.0.0.1:{_dns.port}",
             "proxy.config.dns.resolv_conf": "NULL",
+            "proxy.config.net.write_msg_more": _write_msg_more,
+            "proxy.config.ssl.server.write_msg_more": _write_msg_more,
         }
     )
     ats.allow_private_connect()
@@ -348,12 +359,17 @@ def verify_logs_and_metrics(*, _ats: ATS, _server_foo: OriginServer, _server_for
     assert_matches_gold(metrics.stdout, TEST_DIRECTORY / "gold/tls-tunnel-metrics.gold")
 
 
-def test_tls_tunnel(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
-    """SNI tunnel routing handles all supported destination expansion modes.
+@pytest.mark.parametrize(
+    "write_msg_more",
+    (0, pytest.param(1, marks=pytest.mark.skipif(not sys.platform.startswith("linux"), reason="MSG_MORE is Linux-only"))),
+)
+def test_tls_tunnel(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, write_msg_more: int) -> None:
+    """SNI tunnel routing handles all supported destination expansion modes, with or without MSG_MORE corking.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
     :param curl: Transport-aware curl command runner.
+    :param write_msg_more: proxy.config.net.write_msg_more and proxy.config.ssl.server.write_msg_more.
     """
     _server_foo = configure_origin(services, "server-foo", "foo.com", "foo ok")
     _server_bar = configure_origin(services, "server-bar", "bar.com", "bar ok")
@@ -361,7 +377,14 @@ def test_tls_tunnel(ats_factory: ATSFactory, services: ServiceFactory, curl: Cur
     _split_port = services.allocate_port()
     _split_server = configure_split_server(services, _split_port=_split_port)
     _dns = configure_dns(services)
-    _ats = configure_ats(ats_factory, _dns=_dns, _server_bar=_server_bar, _server_foo=_server_foo, _split_port=_split_port)
+    _ats = configure_ats(
+        ats_factory,
+        _dns=_dns,
+        _server_bar=_server_bar,
+        _server_foo=_server_foo,
+        _split_port=_split_port,
+        _write_msg_more=write_msg_more,
+    )
 
     _server_foo.start()
     _server_bar.start()

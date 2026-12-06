@@ -61,6 +61,11 @@ Configuration
   when a stream runs out of data for up to ``40`` milliseconds by default. They
   replace :ts:cv:`proxy.config.http2.write_time_threshold`, now deprecated. See
   :ref:`upgrading`.
+* Added :ts:cv:`proxy.config.net.write_msg_more` to coalesce the writes of
+  plaintext connections, in both directions, into fewer TCP segments with
+  ``MSG_MORE`` on Linux. With it, or with
+  :ts:cv:`proxy.config.ssl.server.write_msg_more`, HTTP/2 also holds back the
+  end of a write whilst a stream has more data ready.
 * :ts:cv:`proxy.config.http.header_field_max_size` and
   :ts:cv:`proxy.config.hostdb.round_robin_max_count` are now range checked, at
   ``0`` to ``65535`` and ``1`` to ``1024`` respectively. Their defaults are
