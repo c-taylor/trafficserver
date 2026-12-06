@@ -730,6 +730,10 @@ else()
   set(TS_HAS_ATS_KTLS FALSE)
 endif()
 message(STATUS "ATS-managed kTLS (TS_HAS_ATS_KTLS): ${TS_HAS_ATS_KTLS}")
+if(HAVE_BSSL_GET_TRAFFIC_SECRETS)
+  # The kTLS tests pin a TLS 1.3 suite with it.
+  check_symbol_exists(SSL_CTX_set1_tls13_ciphers "openssl/ssl.h" HAVE_SSL_CTX_SET1_TLS13_CIPHERS)
+endif()
 
 check_source_compiles(
   C
