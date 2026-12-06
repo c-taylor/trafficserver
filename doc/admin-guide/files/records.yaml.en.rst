@@ -5403,6 +5403,36 @@ SSL Termination
    disabled on outbound (origin) connections, including when an OpenSSL system
    configuration sets ``Options = KTLS``.
 
+.. ts:cv:: CONFIG proxy.config.ssl.server.write_msg_more INT 0
+   :reloadable:
+
+   When enabled, inbound TLS connections send every record of a write pass
+   except the last with ``MSG_MORE``, so that TCP coalesces records into full
+   segments. A write pass is what |TS| writes to a connection in one go: the
+   data buffered for it when its socket is writable, or as much as the socket
+   takes. The last record of each pass is sent without ``MSG_MORE`` and pushes
+   the others.
+
+   Not applied to packet-sized records, which ``MSG_MORE`` would pack together:
+   dynamic sizing's small records, or a
+   :ts:cv:`proxy.config.ssl.max_record_size` of 1300 bytes or less, for which
+   |TS| warns that the setting has no effect. Ignored while
+   :ts:cv:`proxy.config.ssl.ktls.enabled` is set with OpenSSL, whose
+   kernel TLS writes through the library's own socket BIO, and on Unix domain
+   sockets. Linux only: elsewhere |TS| warns and ignores it. With OpenSSL, the
+   connections it corks do not take the kernel TLS that an OpenSSL system
+   configuration (``Options = KTLS``) would otherwise enable.
+
+   ===== ======================================================================
+   Value Description
+   ===== ======================================================================
+   ``0`` Write each TLS record with ``write()`` (default).
+   ``1`` Cork all but the last TLS record of each write pass with ``MSG_MORE``.
+   ===== ======================================================================
+
+   A change applies to new connections; it does not reload the SSL
+   configuration.
+
 .. ts:cv:: CONFIG proxy.config.ssl.server.cert_compression.algorithms STRING
    :reloadable:
 

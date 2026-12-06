@@ -24,12 +24,21 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "../BIO_fastopen.h"
+#include "../P_UnixNetVConnection.h"
+#include "LoopbackPair.h"
+#include "iocore/net/Net.h"
 
 #include <openssl/ssl.h>
 
+#if defined(__linux__)
+#include <cerrno>
+#include <chrono>
+#include <fstream>
+#include <thread>
+#endif
+
 #if defined(__linux__) && defined(SSL_OP_ENABLE_KTLS) && !defined(OPENSSL_NO_KTLS)
 #define TEST_LIBRARY_KTLS 1
-#include "LoopbackPair.h"
 
 #include <fcntl.h>
 #include <linux/tls.h>
@@ -287,5 +296,154 @@ TEST_CASE("BIO_s_fastopen keeps TLS in userspace with SSL_OP_ENABLE_KTLS", "[bio
     conn.handshake();
     check_userspace_tls(conn, bio);
   }
+}
+#endif
+
+#if defined(__linux__)
+namespace
+{
+// Well under TCP's minimum probe timer (200 ms), which would send a held partial segment.
+constexpr auto HOLD = std::chrono::milliseconds(20);
+// Less than one segment.
+constexpr int LEN = 100;
+
+BIO *
+new_bio(int fd, const bool *more)
+{
+  BIO *bio = BIO_new(const_cast<BIO_METHOD *>(BIO_s_fastopen()));
+  REQUIRE(bio != nullptr);
+  BIO_set_fd(bio, fd, BIO_NOCLOSE);
+  BIO_fastopen_set_more_flag(bio, more);
+  return bio;
+}
+
+// Read until n bytes have arrived, waiting up to ms for each.
+int
+receive(int fd, int n, int ms)
+{
+  char buf[256];
+  int  got = 0;
+  while (got < n && readable_within(fd, ms)) {
+    const ssize_t r = recv(fd, buf, sizeof(buf), 0);
+    if (r <= 0) {
+      break;
+    }
+    got += r;
+  }
+  return got;
+}
+
+// Bytes on fd not yet acknowledged by the peer.
+int
+unacked_bytes(int fd)
+{
+  int n = -1;
+  REQUIRE(ioctl(fd, SIOCOUTQ, &n) == 0);
+  return n;
+}
+} // namespace
+
+TEST_CASE("BIO_s_fastopen corks while the more flag is set", "[bio_fastopen]")
+{
+  if (!BIO_fastopen_more_flag_supported()) {
+    SKIP("the TLS library lacks BIO ex-data");
+  }
+  LoopbackPair pair;
+  bool         more     = true;
+  BIO         *bio      = new_bio(pair.client, &more);
+  char         buf[LEN] = {};
+
+  // send(MSG_MORE) with nothing in flight holds a partial segment.
+  REQUIRE(BIO_write(bio, buf, LEN) == LEN);
+  std::this_thread::sleep_for(HOLD);
+  CHECK(unsent_bytes(pair.client) == LEN);
+  CHECK_FALSE(readable_within(pair.server, 0));
+
+  // write() pushes the held bytes with its own.
+  more = false;
+  REQUIRE(BIO_write(bio, buf, 1) == 1);
+  CHECK(receive(pair.server, LEN + 1, 1000) == LEN + 1);
+  CHECK(unsent_bytes(pair.client) == 0);
+
+  BIO_free(bio);
+}
+
+TEST_CASE("BIO_s_fastopen without a more flag writes immediately", "[bio_fastopen]")
+{
+  LoopbackPair pair;
+  BIO         *bio      = new_bio(pair.client, nullptr);
+  char         buf[LEN] = {};
+
+  REQUIRE(BIO_write(bio, buf, LEN) == LEN);
+  CHECK(receive(pair.server, LEN, 1000) == LEN);
+
+  BIO_free(bio);
+}
+
+TEST_CASE("BIO_s_fastopen TFO destination takes precedence over the more flag", "[bio_fastopen]")
+{
+  if (!BIO_fastopen_more_flag_supported()) {
+    SKIP("the TLS library lacks BIO ex-data");
+  }
+  int tfo = 0;
+  std::ifstream("/proc/sys/net/ipv4/tcp_fastopen") >> tfo;
+  if ((tfo & 1) == 0) {
+    SKIP("net.ipv4.tcp_fastopen has no client bit");
+  }
+
+  // The TFO branch counts fastopen attempts in net_rsb.
+  ink_net_init(NET_SYSTEM_MODULE_PUBLIC_VERSION);
+  LoopbackPair pair(false);
+  bool         more     = true;
+  BIO         *bio      = new_bio(pair.client, &more);
+  char         buf[LEN] = {};
+  BIO_fastopen_set_dest_addr(bio, reinterpret_cast<const sockaddr *>(&pair.addr));
+
+  // The first write connects with MSG_FASTOPEN and pushes; send(MSG_MORE) would fail on the unconnected socket.
+  REQUIRE(BIO_write(bio, buf, LEN) == LEN);
+  pair.accept_server();
+  CHECK(receive(pair.server, LEN, 1000) == LEN);
+  // An ACK still on its way would push the corked write below.
+  for (int i = 0; i < 1000 && unacked_bytes(pair.client) != 0; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  REQUIRE(unacked_bytes(pair.client) == 0);
+
+  // The destination is used once: later writes cork.
+  REQUIRE(BIO_write(bio, buf, 10) == 10);
+  std::this_thread::sleep_for(HOLD);
+  CHECK(unsent_bytes(pair.client) == 10);
+
+  BIO_free(bio);
+}
+
+TEST_CASE("push_corked_tail sends a MSG_MORE tail", "[bio_fastopen][push_corked_tail]")
+{
+  for (bool nodelay : {true, false}) {
+    DYNAMIC_SECTION((nodelay ? "no-delay" : "Nagle") << " socket")
+    {
+      LoopbackPair pair;
+      int          value = nodelay;
+      REQUIRE(setsockopt(pair.client, IPPROTO_TCP, TCP_NODELAY, &value, sizeof(value)) == 0);
+      char buf[LEN] = {};
+
+      // MSG_MORE with nothing in flight holds a partial segment.
+      REQUIRE(send(pair.client, buf, sizeof(buf), MSG_MORE) == LEN);
+      std::this_thread::sleep_for(HOLD);
+      CHECK(unsent_bytes(pair.client) == LEN);
+      CHECK_FALSE(readable_within(pair.server, 0));
+
+      // Clearing TCP_CORK pushes it and leaves TCP_NODELAY as it was.
+      REQUIRE(push_corked_tail(pair.client) == 0);
+      CHECK(receive(pair.server, LEN, 100) == LEN);
+      CHECK(unsent_bytes(pair.client) == 0);
+      int       after = -1;
+      socklen_t len   = sizeof(after);
+      REQUIRE(getsockopt(pair.client, IPPROTO_TCP, TCP_NODELAY, &after, &len) == 0);
+      CHECK((after != 0) == nodelay);
+    }
+  }
+  // A bad fd reports its errno.
+  CHECK(push_corked_tail(-1) == -EBADF);
 }
 #endif

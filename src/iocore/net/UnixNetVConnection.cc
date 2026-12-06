@@ -1584,3 +1584,15 @@ UnixNetVConnection::_out_context_tunnel()
   Metrics::Counter::increment(net_rsb.tunnel_total_server_connections_blind_tcp);
   Metrics::Gauge::increment(net_rsb.tunnel_current_server_connections_blind_tcp);
 }
+
+int
+push_corked_tail(int fd)
+{
+#if defined(MSG_MORE) && defined(TCP_CORK)
+  int off = 0;
+  return safe_setsockopt(fd, IPPROTO_TCP, TCP_CORK, &off, sizeof(off)) < 0 ? -errno : 0;
+#else
+  (void)fd;
+  return -ENOTSUP;
+#endif
+}

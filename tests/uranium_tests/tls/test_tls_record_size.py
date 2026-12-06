@@ -45,11 +45,12 @@ def configure_origin(services: ServiceFactory, *, _body_length: int) -> OriginSe
     return origin
 
 
-def configure_ats(ats_factory: ATSFactory, *, _max_record: int, _origin: OriginServer) -> ATS:
+def configure_ats(ats_factory: ATSFactory, *, _max_record: int, _origin: OriginServer, _write_msg_more: int) -> ATS:
     """Configure the requested TLS record-size strategy.
 
     :param _max_record: Test-local max record configured by the test.
     :param _origin: Test-local origin configured by the test.
+    :param _write_msg_more: proxy.config.ssl.server.write_msg_more.
     :param ats_factory: Factory for isolated Traffic Server instances.
     """
 
@@ -64,7 +65,7 @@ def configure_ats(ats_factory: ATSFactory, *, _max_record: int, _origin: OriginS
         )
     )
     ats.remap_config.add_line(f"map / http://127.0.0.1:{_origin.port}")
-    ats.records.update({"proxy.config.ssl.max_record_size": _max_record})
+    ats.records.update({"proxy.config.ssl.max_record_size": _max_record, "proxy.config.ssl.server.write_msg_more": _write_msg_more})
     return ats
 
 
@@ -96,22 +97,28 @@ def configure_client(services: ServiceFactory, *, _ats: ATS, _body_length: int, 
     )
 
 
+@pytest.mark.parametrize(
+    "write_msg_more",
+    (0, pytest.param(1, marks=pytest.mark.skipif(not sys.platform.startswith("linux"), reason="MSG_MORE is Linux-only"))),
+)
 @pytest.mark.parametrize(("max_record", "body_length"), ((4096, 1024 * 1024), (-1, 2 * 1024 * 1024)))
 def test_tls_record_size(
     ats_factory: ATSFactory,
     services: ServiceFactory,
     max_record: int,
     body_length: int,
+    write_msg_more: int,
 ) -> None:
-    """TLS records follow the configured fixed or dynamic sizing strategy.
+    """TLS records follow the configured fixed or dynamic sizing strategy, with or without MSG_MORE corking.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
     :param max_record: Maximum TLS record size in bytes.
     :param body_length: Response body length in bytes.
+    :param write_msg_more: proxy.config.ssl.server.write_msg_more.
     """
     _origin = configure_origin(services, _body_length=body_length)
-    _ats = configure_ats(ats_factory, _max_record=max_record, _origin=_origin)
+    _ats = configure_ats(ats_factory, _max_record=max_record, _origin=_origin, _write_msg_more=write_msg_more)
     _client = configure_client(services, _ats=_ats, _body_length=body_length, _max_record=max_record)
 
     _origin.start()
