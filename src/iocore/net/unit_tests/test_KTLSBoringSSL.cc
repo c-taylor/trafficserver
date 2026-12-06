@@ -577,3 +577,220 @@ TEST_CASE("kTLS TX preparation: pending writes and TLS 1.2", "[ktls]")
     CHECK(tx.ci_len == 0);
   }
 }
+
+TEST_CASE("kTLS sink BIO", "[ktls]")
+{
+  uint64_t seen = 0;
+  BIO     *sink = ktls::new_sink_bio(&seen);
+  REQUIRE(sink != nullptr);
+  CHECK(BIO_write(sink, "alert", 5) == 5);
+  CHECK(BIO_write(sink, "x", 1) == 1);
+  CHECK(seen == 6);
+  char c;
+  CHECK(BIO_read(sink, &c, 1) == -1);
+  CHECK(BIO_flush(sink) == 1);
+  BIO_free(sink);
+}
+
+TEST_CASE("kTLS msg callback", "[ktls]")
+{
+  using Counter           = ts::Metrics::Counter::AtomicType;
+  const ktls::Stats saved = ktls::stats;
+  Counter           updates, requested;
+  ktls::stats.peer_key_update           = &updates;
+  ktls::stats.peer_key_update_requested = &requested;
+
+  // KeyUpdate: type, a 3-byte length of 1, then request_update.
+  const uint8_t   not_requested[]  = {SSL3_MT_KEY_UPDATE, 0, 0, 1, SSL_KEY_UPDATE_NOT_REQUESTED};
+  const uint8_t   update_request[] = {SSL3_MT_KEY_UPDATE, 0, 0, 1, SSL_KEY_UPDATE_REQUESTED};
+  const uint8_t   alert[]          = {SSL3_AL_FATAL, SSL_AD_DECODE_ERROR};
+  ktls::ConnState st;
+  ktls::note_message(st, 0, SSL3_RT_HANDSHAKE, not_requested);
+  CHECK(updates.load() == 1);
+  CHECK(requested.load() == 0);
+  ktls::note_message(st, 0, SSL3_RT_HANDSHAKE, update_request);
+  CHECK(updates.load() == 2);
+  CHECK(requested.load() == 1);
+  // A truncated KeyUpdate, and the peer's own alert, are not counted and force nothing.
+  ktls::note_message(st, 0, SSL3_RT_HANDSHAKE, std::span<const uint8_t>(update_request).first(4));
+  ktls::note_message(st, 0, SSL3_RT_ALERT, alert);
+  CHECK(updates.load() == 2);
+  CHECK_FALSE(st.explained);
+  // Any handshake or alert BoringSSL writes is explained.
+  ktls::note_message(st, 1, SSL3_RT_ALERT, alert);
+  CHECK(st.explained);
+  ktls::ConnState hs;
+  ktls::note_message(hs, 1, SSL3_RT_HANDSHAKE, not_requested);
+  CHECK(hs.explained);
+  ktls::stats = saved;
+}
+
+TEST_CASE("kTLS commit: BoringSSL sends nothing more after the switch", "[ktls]")
+{
+  using Counter           = ts::Metrics::Counter::AtomicType;
+  const ktls::Stats saved = ktls::stats;
+  Counter           forced, unexpected, updates, requested;
+  ktls::stats.close_forced                = &forced;
+  ktls::stats.close_unexpected_bssl_write = &unexpected;
+  ktls::stats.peer_key_update             = &updates;
+  ktls::stats.peer_key_update_requested   = &requested;
+
+  auto             sctx = server_ctx(ktls::SUITE_AES_128_GCM_SHA256);
+  auto             cctx = client_ctx();
+  Pair             p(sctx.get(), cctx.get());
+  ktls::PreparedTx tx;
+  REQUIRE(ktls::prepare_tx(p.server.get(), tx) == ktls::Prepare::OK);
+  drain(p.client.get());
+  ktls::ConnState st;
+  BIO            *sink = ktls::new_sink_bio(&st.sink_seen);
+  REQUIRE(sink != nullptr);
+  ktls::commit_tx(p.server.get(), sink, st);
+  CHECK(st.state == ktls::ConnState::State::TX);
+
+  SECTION("a peer KeyUpdate that requests an update forces a close")
+  {
+    REQUIRE(SSL_key_update(p.client.get(), SSL_KEY_UPDATE_REQUESTED));
+    REQUIRE(SSL_write(p.client.get(), "", 0) == 0);
+    char buf[16];
+    SSL_read(p.server.get(), buf, sizeof(buf));
+    ktls::reconcile(st);
+    // BoringSSL queued its KeyUpdate response; the msg callback saw it before any flush.
+    CHECK(requested.load() == 1);
+    CHECK(st.explained);
+    CHECK(st.must_close);
+    CHECK(forced.load() == 1);
+  }
+  SECTION("one that does not is only counted")
+  {
+    REQUIRE(SSL_key_update(p.client.get(), SSL_KEY_UPDATE_NOT_REQUESTED));
+    REQUIRE(SSL_write(p.client.get(), "", 0) == 0);
+    char buf[16];
+    SSL_read(p.server.get(), buf, sizeof(buf));
+    ktls::reconcile(st);
+    CHECK(updates.load() == 1);
+    CHECK(requested.load() == 0);
+    CHECK_FALSE(st.must_close);
+    CHECK(st.sink_seen == 0);
+  }
+  SECTION("shutdown is quiet")
+  {
+    SSL_shutdown(p.server.get());
+    ktls::reconcile(st);
+    CHECK(st.sink_seen == 0);
+    CHECK_FALSE(st.must_close);
+  }
+  // Nothing reached the client's side of the wire.
+  CHECK(BIO_ctrl_pending(p.cbio) == 0);
+  CHECK(unexpected.load() == 0);
+  ERR_clear_error();
+  ktls::stats = saved;
+}
+
+#if TS_HAS_ATS_KTLS
+#include "ZeroKeyTLS.h"
+#include "../P_SSLConfig.h"
+
+#include <cerrno>
+
+TEST_CASE("kTLS deferred switch is dropped once kTLS is disabled", "[ktls]")
+{
+  using Counter           = ts::Metrics::Counter::AtomicType;
+  const ktls::Stats saved = ktls::stats;
+  Counter           counted;
+  for (auto field : {&ktls::Stats::fallback_flush, &ktls::Stats::fallback_ulp_unavailable, &ktls::Stats::switch_deferred,
+                     &ktls::Stats::tx_switched}) {
+    ktls::stats.*field = &counted;
+  }
+
+  auto            sctx = server_ctx(ktls::SUITE_AES_128_GCM_SHA256);
+  auto            cctx = client_ctx();
+  Pair            p(sctx.get(), cctx.get());
+  ktls::ConnState st;
+  st.state          = ktls::ConnState::State::PENDING_FLUSH;
+  st.flush_attempts = 1;
+  ktls::SwitchInput in;
+  in.inbound = true;
+
+  const auto           mode = SSLConfigParams::ktls_mode.exchange(ktls::Mode::NONE);
+  const ktls::Switched s    = ktls::try_enable_tx(p.server.get(), -1, in, st);
+  SSLConfigParams::ktls_mode.store(mode);
+  ktls::stats = saved;
+
+  CHECK_FALSE(s.on);
+  CHECK(st.state == ktls::ConnState::State::OFF);
+  CHECK(counted.load() == 0);
+  // Nothing was flushed or swapped: BoringSSL keeps its BIO.
+  CHECK(SSL_get_wbio(p.server.get()) == p.sbio);
+}
+
+TEST_CASE("kTLS close_notify: an alert record after the data, retried once TCP has room", "[ktls]")
+{
+  using Counter           = ts::Metrics::Counter::AtomicType;
+  const ktls::Stats saved = ktls::stats;
+  Counter           sent_count, eagain, with_queue;
+  ktls::stats.close_notify_sent   = &sent_count;
+  ktls::stats.close_notify_eagain = &eagain;
+  ktls::stats.close_with_queue    = &with_queue;
+
+  // A receive window far below the send buffer, so a full socket holds bytes TCP has not sent.
+  LoopbackPair pair(false);
+  int          rcvbuf = 2048, sndbuf = 65536;
+  REQUIRE(setsockopt(pair.listener, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)) == 0);
+  REQUIRE(setsockopt(pair.client, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) == 0);
+  REQUIRE(connect(pair.client, reinterpret_cast<sockaddr *>(&pair.addr), sizeof(pair.addr)) == 0);
+  pair.accept_server();
+  if (!zero_key::enable_tx(pair.client)) {
+    ktls::stats = saved;
+    SKIP("no kernel TLS ULP; load the tls module");
+  }
+
+  // Whole records until the socket refuses more.
+  std::string sent;
+  std::string chunk(ktls::MAX_RECORD_PAYLOAD, '\0');
+  for (ssize_t n; (n = send(pair.client, chunk.data(), chunk.size(), MSG_DONTWAIT | MSG_NOSIGNAL)) != -1;) {
+    sent.append(chunk.data(), n);
+    chunk.assign(chunk.size(), static_cast<char>('a' + sent.size() / chunk.size() % 26));
+  }
+  REQUIRE((errno == EAGAIN || errno == EWOULDBLOCK));
+  REQUIRE_FALSE(sent.empty());
+
+  ktls::ConnState st;
+  st.state = ktls::ConnState::State::TX;
+  ktls::send_close_notify(pair.client, st);
+  CHECK(st.notify_pending);
+  CHECK_FALSE(st.notify_sent);
+  CHECK(eagain.load() == 1);
+  CHECK(with_queue.load() == 1);
+  CHECK(ktls::writes_refused(st));
+  // Attempted once: a second call sends and counts nothing.
+  ktls::send_close_notify(pair.client, st);
+  CHECK(eagain.load() == 1);
+  CHECK(with_queue.load() == 1);
+  CHECK(sent_count.load() == 0);
+
+  // Retried as the reader makes room.
+  std::vector<uint8_t> wire;
+  ktls::Control        c = ktls::Control::WOULD_BLOCK;
+  for (int i = 0; i < 1000 && c == ktls::Control::WOULD_BLOCK; ++i) {
+    zero_key::read_into(pair.server, wire, 1);
+    c = ktls::send_close_notify_record(pair.client);
+  }
+  REQUIRE(c == ktls::Control::OK);
+  zero_key::read_into(pair.server, wire, 100);
+
+  const auto records = zero_key::open_records(wire);
+  REQUIRE(records.size() >= 2);
+  std::string data;
+  for (size_t i = 0; i + 1 < records.size(); ++i) {
+    REQUIRE(records[i].has_value());
+    CHECK(records[i]->type == SSL3_RT_APPLICATION_DATA);
+    data += records[i]->plain;
+  }
+  CHECK(data == sent);
+  // The alert is a record of its own, last.
+  REQUIRE(records.back().has_value());
+  CHECK(records.back()->type == ktls::RECORD_TYPE_ALERT);
+  CHECK(records.back()->plain == std::string(std::begin(ktls::CLOSE_NOTIFY_ALERT), std::end(ktls::CLOSE_NOTIFY_ALERT)));
+  ktls::stats = saved;
+}
+#endif

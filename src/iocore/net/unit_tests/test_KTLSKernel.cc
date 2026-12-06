@@ -24,12 +24,15 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
+#include <iterator>
 #include <span>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
-#include "../ktls/Kernel.h"
+#include "../ktls/KTLS.h"
 
 #if TS_HAS_ATS_KTLS
 #include "LoopbackPair.h"
@@ -44,6 +47,7 @@
 #endif
 
 using ktls::Cipher;
+using ktls::cipher_bit;
 
 namespace
 {
@@ -79,6 +83,212 @@ TEST_CASE("kTLS cipher suites", "[ktls]")
   CHECK(chacha.supports(Cipher::CHACHA20_POLY1305));
   CHECK_FALSE(chacha.supports(Cipher::AES_128_GCM));
   CHECK_FALSE(chacha.supports(Cipher::AES_256_GCM));
+}
+
+TEST_CASE("kTLS cipher sets", "[ktls]")
+{
+  constexpr uint8_t AES_128 = cipher_bit(Cipher::AES_128_GCM);
+  constexpr uint8_t AES_256 = cipher_bit(Cipher::AES_256_GCM);
+  constexpr uint8_t CHACHA  = cipher_bit(Cipher::CHACHA20_POLY1305);
+  static_assert((AES_128 & AES_256) == 0 && (AES_128 & CHACHA) == 0 && (AES_256 & CHACHA) == 0);
+  static_assert(cipher_bit(Cipher::NONE) != (AES_128 | AES_256 | CHACHA));
+
+  CHECK(ktls::parse_ciphers("TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384") == (AES_128 | AES_256));
+  CHECK(ktls::parse_ciphers("TLS_CHACHA20_POLY1305_SHA256") == CHACHA);
+  CHECK(ktls::parse_ciphers("") == 0);
+
+  // Unknown and empty names are skipped, and unknown ones reported; ',' separates too.
+  std::vector<std::string_view> unknown;
+  CHECK(ktls::parse_ciphers("ECDHE-RSA-AES128-GCM-SHA256::TLS_AES_128_GCM_SHA256:", &unknown) == AES_128);
+  CHECK(unknown == std::vector<std::string_view>{"ECDHE-RSA-AES128-GCM-SHA256"});
+  unknown.clear();
+  CHECK(ktls::parse_ciphers("TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256,bogus", &unknown) == (AES_128 | CHACHA));
+  CHECK(unknown == std::vector<std::string_view>{"bogus"});
+
+  // Spaces and tabs around a name, or a whitespace-only entry.
+  unknown.clear();
+  CHECK(ktls::parse_ciphers(" \tTLS_AES_256_GCM_SHA384\t : \t ", &unknown) == AES_256);
+  CHECK(unknown.empty());
+  // A name repeated counts once.
+  CHECK(ktls::parse_ciphers("TLS_AES_128_GCM_SHA256:TLS_AES_128_GCM_SHA256") == AES_128);
+  // IANA names are case-sensitive.
+  unknown.clear();
+  CHECK(ktls::parse_ciphers("tls_aes_128_gcm_sha256", &unknown) == 0);
+  CHECK(unknown == std::vector<std::string_view>{"tls_aes_128_gcm_sha256"});
+
+  // The kernel's ciphers as a set.
+  ktls::Caps caps;
+  CHECK(caps.cipher_set() == 0);
+  caps.tx13_aes128 = true;
+  CHECK(caps.cipher_set() == AES_128);
+  caps.tx13_aes256 = true;
+  caps.tx13_chacha = true;
+  CHECK(caps.cipher_set() == (AES_128 | AES_256 | CHACHA));
+}
+
+TEST_CASE("kTLS mode for new connections", "[ktls]")
+{
+  using ktls::Mode;
+  using ktls::mode_for;
+  constexpr uint8_t AES_128 = cipher_bit(Cipher::AES_128_GCM);
+  constexpr uint8_t AES_256 = cipher_bit(Cipher::AES_256_GCM);
+  constexpr uint8_t CHACHA  = cipher_bit(Cipher::CHACHA20_POLY1305);
+  constexpr uint8_t AES     = AES_128 | AES_256;
+
+  ktls::Caps none;
+  ktls::Caps tx;
+  tx.ulp         = true;
+  tx.tx13_aes128 = true;
+  ktls::Caps aes256_only;
+  aes256_only.ulp         = true;
+  aes256_only.tx13_aes256 = true;
+  ktls::Caps chacha_only;
+  chacha_only.ulp         = true;
+  chacha_only.tx13_chacha = true;
+  ktls::Caps no_ulp       = tx;
+  no_ulp.ulp              = false;
+  ktls::Caps no_cipher;
+  no_cipher.ulp = true;
+
+  // Off whatever the build and kernel can do.
+  CHECK(mode_for(false, true, false, tx, AES) == Mode::NONE);
+  CHECK(mode_for(false, false, true, tx, AES) == Mode::NONE);
+  // The library's own kTLS wins, kernel probe and cipher set or not.
+  CHECK(mode_for(true, true, false, none, 0) == Mode::LIBRARY);
+  CHECK(mode_for(true, true, true, tx, AES) == Mode::LIBRARY);
+  // ATS-managed TX needs the build, the ULP and a configured cipher the kernel accepts.
+  CHECK(mode_for(true, false, true, tx, AES) == Mode::ATS);
+  CHECK(mode_for(true, false, false, tx, AES) == Mode::NONE);
+  CHECK(mode_for(true, false, true, no_ulp, AES) == Mode::NONE);
+  CHECK(mode_for(true, false, true, no_cipher, AES) == Mode::NONE);
+  CHECK(mode_for(true, false, true, aes256_only, AES) == Mode::ATS);
+  CHECK(mode_for(true, false, true, aes256_only, AES_128) == Mode::NONE);
+  CHECK(mode_for(true, false, true, chacha_only, AES) == Mode::NONE);
+  CHECK(mode_for(true, false, true, chacha_only, AES | CHACHA) == Mode::ATS);
+  // An empty set, as from an unparsable proxy.config.ssl.ktls.ciphers.
+  CHECK(mode_for(true, false, true, tx, 0) == Mode::NONE);
+  static_assert(mode_for(true, false, true, ktls::Caps{true, true}, AES_128) == Mode::ATS);
+}
+
+TEST_CASE("kTLS fallback counters", "[ktls]")
+{
+  using ktls::Fallback;
+  using Counter               = ts::Metrics::Counter::AtomicType;
+  const ktls::Stats saved     = ktls::stats;
+  const Fallback    counted[] = {
+    Fallback::VERSION,         Fallback::CIPHER,        Fallback::EARLY_DATA, Fallback::RECORD_SIZE, Fallback::TUNNEL,
+    Fallback::ULP_UNAVAILABLE, Fallback::NOT_CONNECTED, Fallback::ULP_ERROR,  Fallback::TX_ERROR,    Fallback::FLUSH};
+  Counter *ktls::Stats::*fields[] = {&ktls::Stats::fallback_version,       &ktls::Stats::fallback_cipher,
+                                     &ktls::Stats::fallback_early_data,    &ktls::Stats::fallback_record_size,
+                                     &ktls::Stats::fallback_tunnel,        &ktls::Stats::fallback_ulp_unavailable,
+                                     &ktls::Stats::fallback_not_connected, &ktls::Stats::fallback_ulp_error,
+                                     &ktls::Stats::fallback_tx_error,      &ktls::Stats::fallback_flush};
+  static_assert(std::size(counted) == std::size(fields));
+  Counter counters[std::size(fields)];
+  for (size_t i = 0; i < std::size(fields); ++i) {
+    ktls::stats.*fields[i] = &counters[i];
+  }
+
+  // Each reason increments exactly its own counter.
+  for (size_t i = 0; i < std::size(counted); ++i) {
+    CAPTURE(i);
+    ktls::count_fallback(counted[i]);
+    for (size_t j = 0; j < std::size(counters); ++j) {
+      CHECK(counters[j].load() == (j == i ? 1 : 0));
+      counters[j].store(0);
+    }
+  }
+  // NONE and a pending write retry count nothing.
+  ktls::count_fallback(Fallback::NONE);
+  ktls::count_fallback(Fallback::PENDING_WRITE);
+  for (auto &c : counters) {
+    CHECK(c.load() == 0);
+  }
+  ktls::stats = saved;
+}
+
+TEST_CASE("kTLS switch eligibility", "[ktls]")
+{
+  using ktls::Fallback;
+  ktls::Caps caps;
+  caps.ulp         = true;
+  caps.tx13_aes128 = true;
+  ktls::Eligibility e;
+  e.inbound = true;
+  e.version = ktls::TLS_1_3_VERSION_NUMBER;
+  e.cipher  = Cipher::AES_128_GCM;
+  e.allowed = cipher_bit(Cipher::AES_128_GCM) | cipher_bit(Cipher::AES_256_GCM);
+  CHECK(ktls::check_eligibility(e, caps) == Fallback::NONE);
+
+  auto with = [&](auto change) {
+    ktls::Eligibility x = e;
+    change(x);
+    return ktls::check_eligibility(x, caps);
+  };
+  CHECK(with([](auto &x) { x.inbound = false; }) == Fallback::TUNNEL);
+  CHECK(with([](auto &x) { x.tunnel = true; }) == Fallback::TUNNEL);
+  // TLS 1.2.
+  CHECK(with([](auto &x) { x.version = ktls::TLS_1_3_VERSION_NUMBER - 1; }) == Fallback::VERSION);
+  CHECK(with([](auto &x) { x.in_init = true; }) == Fallback::EARLY_DATA);
+  CHECK(with([](auto &x) { x.early_data = true; }) == Fallback::EARLY_DATA);
+  // Allowed but not supported by the kernel, supported but not allowed, and unknown.
+  CHECK(with([](auto &x) { x.cipher = Cipher::AES_256_GCM; }) == Fallback::CIPHER);
+  CHECK(with([](auto &x) { x.allowed = cipher_bit(Cipher::AES_256_GCM); }) == Fallback::CIPHER);
+  CHECK(with([](auto &x) { x.cipher = Cipher::NONE; }) == Fallback::CIPHER);
+  // Dynamic record sizing, and a fixed size.
+  CHECK(with([](auto &x) { x.max_record = -1; }) == Fallback::RECORD_SIZE);
+  CHECK(with([](auto &x) { x.max_record = ktls::MAX_RECORD_PAYLOAD; }) == Fallback::RECORD_SIZE);
+  CHECK(with([](auto &x) { x.redo_write = 1; }) == Fallback::PENDING_WRITE);
+  caps.ulp = false;
+  CHECK(ktls::check_eligibility(e, caps) == Fallback::ULP_UNAVAILABLE);
+
+  CHECK(ktls::classify_ulp_errno(ENOENT) == Fallback::ULP_UNAVAILABLE);
+  CHECK(ktls::classify_ulp_errno(ENOPROTOOPT) == Fallback::ULP_UNAVAILABLE);
+  CHECK(ktls::classify_ulp_errno(ENOTCONN) == Fallback::NOT_CONNECTED);
+  CHECK(ktls::classify_ulp_errno(EEXIST) == Fallback::ULP_ERROR);
+}
+
+TEST_CASE("kTLS reconcile and the write gate", "[ktls]")
+{
+  using Counter           = ts::Metrics::Counter::AtomicType;
+  const ktls::Stats saved = ktls::stats;
+  Counter           forced, unexpected;
+  ktls::stats.close_forced                = &forced;
+  ktls::stats.close_unexpected_bssl_write = &unexpected;
+
+  // Nothing written by BoringSSL: nothing changes.
+  ktls::ConnState st;
+  ktls::reconcile(st);
+  CHECK_FALSE(st.must_close);
+  CHECK_FALSE(ktls::writes_refused(st));
+
+  // Bytes in the sink without a msg callback write: unexplained, counted once.
+  st.sink_seen = 5;
+  ktls::reconcile(st);
+  ktls::reconcile(st);
+  CHECK(st.must_close);
+  CHECK(unexpected.load() == 1);
+  CHECK(forced.load() == 0);
+  CHECK(ktls::writes_refused(st));
+
+  // A write the msg callback saw: a forced close, counted once.
+  ktls::ConnState seen;
+  seen.explained = true;
+  ktls::reconcile(seen);
+  seen.sink_seen = 24;
+  ktls::reconcile(seen);
+  CHECK(seen.must_close);
+  CHECK(forced.load() == 1);
+  CHECK(unexpected.load() == 1);
+  ktls::stats = saved;
+
+  // No application data once close_notify went out or is queued.
+  ktls::ConnState sent;
+  sent.notify_sent = true;
+  CHECK(ktls::writes_refused(sent));
+  ktls::ConnState pending;
+  pending.notify_pending = true;
+  CHECK(ktls::writes_refused(pending));
 }
 
 TEST_CASE("kTLS crypto_info builder", "[ktls]")
@@ -173,6 +383,32 @@ TEST_CASE("kTLS kernel probe", "[ktls]")
     CHECK(c.tx13_aes128);
   }
 
+  // The cap gauges publish the last probe, registered or not when it ran.
+  if (ktls::stats.cap_probed == nullptr) {
+    ktls::register_stats();
+  }
+  REQUIRE(ktls::stats.cap_probed != nullptr);
+  auto gauge = [](ts::Metrics::Gauge::AtomicType *g) { return ts::Metrics::Gauge::load(g); };
+  CHECK(gauge(ktls::stats.cap_probed) == 1);
+  CHECK(gauge(ktls::stats.cap_ulp) == c.ulp);
+  CHECK(gauge(ktls::stats.cap_tx13_aes128) == c.tx13_aes128);
+  CHECK(gauge(ktls::stats.cap_tx13_aes256) == c.tx13_aes256);
+  CHECK(gauge(ktls::stats.cap_tx13_chacha) == c.tx13_chacha);
+  CHECK(gauge(ktls::stats.cap_tx_rekey) == c.tx_rekey);
+  CHECK(gauge(ktls::stats.cap_tx_max_payload) == c.tx_max_payload);
+  CHECK(gauge(ktls::stats.cap_cmsg_flush) == c.cmsg_flush);
+
+  // A runtime ENOENT from TCP_ULP clears ulp until restart, through later probes too; last here, as it lasts for the process.
+  ktls::disable_ulp();
+  CHECK_FALSE(ktls::caps().ulp);
+  CHECK(gauge(ktls::stats.cap_ulp) == 0);
+  ktls::startup(false);
+  ktls::startup(true);
+  CHECK(probe_count() == before + 3);
+  CHECK_FALSE(ktls::caps().ulp);
+  CHECK(gauge(ktls::stats.cap_ulp) == 0);
+  CHECK(ktls::caps().tx13_aes128 == c.tx13_aes128);
+
   // An independent check of TCP_ULP: a probe that wrongly found no ULP would otherwise only skip.
   bool ulp = false;
   {
@@ -205,9 +441,11 @@ TEST_CASE("kTLS kernel probe", "[ktls]")
     }
   }
 #else
-  // Not built: nothing is ever probed.
+  // Not built: nothing is ever probed, and no cap gauge exists.
   ktls::startup(true);
   CHECK(probe_count() == 0);
   CHECK(ktls::caps() == ktls::Caps{});
+  ktls::register_stats();
+  CHECK(ktls::stats.cap_probed == nullptr);
 #endif
 }
