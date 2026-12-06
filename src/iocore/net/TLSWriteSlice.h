@@ -23,7 +23,27 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+
+/// The next SSL_write: its length, and whether it is gathered from several blocks into one buffer.
+struct TLSWriteSlice {
+  int64_t len;
+  bool    gather;
+
+  bool operator==(const TLSWriteSlice &) const = default;
+};
+
+/// Slice @a want bytes from a block with @a block_avail: gather what fits @a gather_size, or with @a coalesce_frame_blocks any
+/// block shorter than that; otherwise write in place, capped to the block. A retry with the returned length returns the same slice.
+constexpr TLSWriteSlice
+tls_write_slice(int64_t block_avail, int64_t want, int64_t gather_size, bool coalesce_frame_blocks)
+{
+  if (block_avail < want && (coalesce_frame_blocks ? block_avail < gather_size : want <= gather_size)) {
+    return {std::min(want, gather_size), true};
+  }
+  return {std::min(want, block_avail), false};
+}
 
 /// SSL3_RT_MAX_PLAIN_LENGTH, where the TLS library cuts a large SSL_write; a literal keeps TLS headers out of this header.
 constexpr int64_t TLS_MAX_PLAINTEXT = 16384;
