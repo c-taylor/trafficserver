@@ -22,6 +22,7 @@
  */
 
 #include "SSLStats.h"
+#include "ktls/KTLS.h"
 #include "P_SSLConfig.h"
 #include "P_SSLUtils.h"
 #include "iocore/net/SSLMultiCertConfigLoader.h"
@@ -218,6 +219,7 @@ add_cipher_stats(SSL_CTX *ctx, CipherMetricMap &map, std::string_view prefix)
 void
 SSLInitializeStatistics()
 {
+  ktls::register_stats();
   // For now, register with the librecords global sync.
   RecRegNewSyncStatSync(SSLPeriodicMetricsUpdate);
 

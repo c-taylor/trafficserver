@@ -32,20 +32,21 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
-// A loopback TCP listener and a connected, accepted no-delay client, as ATS sockets are.
+// A loopback TCP listener and a no-delay client, as ATS sockets are; connected and accepted unless @a connected is false.
 struct LoopbackPair {
   int         listener = -1;
   int         client   = -1;
   int         server   = -1;
   sockaddr_in addr{};
 
-  LoopbackPair()
+  explicit LoopbackPair(bool connected = true)
   {
     try {
-      setup();
+      setup(connected);
     } catch (...) {
       close_all();
       throw;
@@ -57,9 +58,16 @@ struct LoopbackPair {
   LoopbackPair(const LoopbackPair &)            = delete;
   LoopbackPair &operator=(const LoopbackPair &) = delete;
 
+  void
+  accept_server()
+  {
+    server = accept(listener, nullptr, nullptr);
+    REQUIRE(server >= 0);
+  }
+
 private:
   void
-  setup()
+  setup(bool connected)
   {
     listener             = socket(AF_INET, SOCK_STREAM, 0);
     addr.sin_family      = AF_INET;
@@ -73,9 +81,10 @@ private:
     int one = 1;
     REQUIRE(client >= 0);
     REQUIRE(setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) == 0);
-    REQUIRE(connect(client, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0);
-    server = accept(listener, nullptr, nullptr);
-    REQUIRE(server >= 0);
+    if (connected) {
+      REQUIRE(connect(client, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0);
+      accept_server();
+    }
   }
 
   void
@@ -89,5 +98,12 @@ private:
     }
   }
 };
+
+inline bool
+readable_within(int fd, int ms)
+{
+  pollfd p{fd, POLLIN, 0};
+  return poll(&p, 1, ms) == 1;
+}
 
 #endif
