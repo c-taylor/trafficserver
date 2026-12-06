@@ -426,6 +426,28 @@ enum class Http2FlowControlPolicy {
   LARGE_SESSION_AND_DYNAMIC_STREAM,
 };
 
+/// proxy.config.http2.write_data_by_reference values.
+enum class Http2DataByReference : uint32_t {
+  COPY,   ///< Copy DATA payloads into the write buffer.
+  ALWAYS, ///< Append them by reference.
+  DIRECT, ///< By reference where the transport sends iovecs directly, else copy.
+};
+
+/// Whether a DATA payload is appended by reference under @a mode on a transport that does or does not send iovecs directly.
+constexpr bool
+http2_data_by_reference(Http2DataByReference mode, bool sends_iovecs_directly)
+{
+  switch (mode) {
+  case Http2DataByReference::ALWAYS:
+    return true;
+  case Http2DataByReference::DIRECT:
+    return sends_iovecs_directly;
+  case Http2DataByReference::COPY:
+    break;
+  }
+  return false;
+}
+
 // Not sure where else to put this, but figure this is as good of a start as
 // anything else.
 // Right now, only the static init() is available, which sets up some basic

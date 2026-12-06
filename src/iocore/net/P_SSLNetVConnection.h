@@ -155,6 +155,12 @@ public:
   {
     _coalesce_frame_blocks = on;
   }
+  // Only once kTLS TX is live: userspace TLS copies into records.
+  bool
+  sends_iovecs_directly() const override
+  {
+    return _ktls.state == ktls::ConnState::State::TX;
+  }
   void do_io_close(int lerrno = -1) override;
   void do_io_shutdown(ShutdownHowTo_t howto) override;
 
