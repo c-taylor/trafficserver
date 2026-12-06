@@ -6384,11 +6384,25 @@ HTTP/2 Configuration
    :reloadable:
    :overridable:
 
-   When ``1``, outgoing DATA payloads, to clients and to origins, reference the
-   response or request body's buffers instead of being copied into the session's
-   write buffer; referenced buffers stay pinned until written. Over TLS, with
-   or without the TLS library's kTLS, the payload is still copied when records
-   are gathered for encryption, into a per-thread buffer of one record.
+   When ``1``, or ``2`` on a connection that writes its buffers to the socket
+   directly, outgoing DATA payloads reference the response or request body's
+   buffers instead of being copied into the session's write buffer; referenced
+   buffers stay pinned until written. ``1`` applies to sessions to clients and
+   to origins alike. Under userspace TLS, with or without the TLS library's
+   kTLS, the payload is still copied when records are gathered for encryption,
+   into a per-thread buffer of one record: there ``1`` moves the copy rather
+   than removing it.
+
+   ``2`` references only where no copy follows: plaintext HTTP/2 (h2c) client
+   connections, on every platform, and client connections whose transmit side
+   |TS| has moved to kernel TLS, which needs BoringSSL on Linux, a build not
+   configured with ``-DENABLE_ATS_KTLS=OFF`` and
+   :ts:cv:`proxy.config.ssl.ktls.enabled` or a :file:`sni.yaml` ``ktls: true``.
+   It copies on every other connection: userspace TLS, including the TLS
+   library's kTLS, and origin connections, whose HTTP/2 runs over TLS that stays
+   in userspace. A connection whose move to kernel TLS is deferred copies until
+   it moves. Choose ``1`` to reference on every connection, ``2`` to pin buffers
+   only where referencing removes the copy.
 
    Each DATA frame follows its stream's transaction, so the record can be set
    per remap rule with :ref:`admin-plugins-conf-remap` or by a plugin with
@@ -6430,6 +6444,9 @@ HTTP/2 Configuration
    ===== ======================================================================
    ``0`` Copy DATA payloads into the write buffer (default).
    ``1`` Append DATA payloads by reference.
+   ``2`` Append DATA payloads by reference on connections that write their
+         buffers directly: plaintext, and kernel TLS under BoringSSL on Linux.
+         Copy them on the others.
    ===== ======================================================================
 
 .. ts:cv:: CONFIG proxy.config.http2.write_data_by_reference_min_size INT 16384

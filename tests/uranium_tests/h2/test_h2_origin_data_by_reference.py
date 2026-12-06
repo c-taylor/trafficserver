@@ -35,12 +35,13 @@ def metric(ats: ATS, name: str) -> int:
     return int(result.stdout.split()[-1])
 
 
-@pytest.mark.parametrize("by_reference", (0, 1))
+@pytest.mark.parametrize("by_reference", (0, 1, 2))
 def test_h2_origin_data_by_reference(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, by_reference: int) -> None:
     """POST a 2 MiB body through ATS to an HTTP/2 origin, which returns its SHA-256; abort one, reuse the session.
 
     Outbound DATA is written by reference under mode 1 (the origin session is an Http2CommonSession too), counted by
-    proxy.process.http2.data_by_reference_sessions; the origin's digest proves the body arrived intact.
+    proxy.process.http2.data_by_reference_sessions; the origin's digest proves the body arrived intact. Under mode 2 only the h2c
+    client sessions write by reference: origin HTTP/2 runs over userspace TLS.
 
     :param ats_factory: Proxy factory.
     :param services: Origin and client factory.
@@ -99,10 +100,13 @@ def test_h2_origin_data_by_reference(ats_factory: ATSFactory, services: ServiceF
     posts += 1
 
     sessions = metric(ats, "proxy.process.http2.data_by_reference_sessions")
-    if by_reference:
+    if by_reference == 1:
         # Origin sessions write the bodies by reference, at most one per upload; the client sessions' 64-byte digests are under the
         # by-reference minimum payload and copied.
         assert 1 <= sessions <= posts + 1, f"{sessions} sessions wrote DATA by reference over {posts + 1} uploads"
+    elif by_reference == 2:
+        # Origin HTTP/2 runs over userspace TLS, which copies, and the h2c client sessions' digests are under the minimum payload.
+        assert sessions == 0, f"{sessions} sessions wrote DATA by reference under mode 2"
     else:
         assert sessions == 0, f"{sessions} sessions wrote by reference without the toggle"
     # The default cap holds an upload's queued blocks.

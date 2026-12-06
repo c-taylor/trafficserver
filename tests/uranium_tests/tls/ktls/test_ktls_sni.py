@@ -73,6 +73,11 @@ NAMES = (
     (MATCHED, None),
     (None, None),  # No SNI
 )
+BY_REFERENCE = "proxy.config.http2.write_data_by_reference"
+BY_REFERENCE_SESSIONS = "proxy.process.http2.data_by_reference_sessions"
+MIN_PAYLOAD = 16384  # proxy.config.http2.write_data_by_reference_min_size, set below; shorter DATA payloads are copied
+# Connections per fetch() whose body has DATA payloads of at least MIN_PAYLOAD.
+REFERENCING = sum(1 for length in OBJECTS.values() if length >= MIN_PAYLOAD)
 PROBED = r"kTLS TX:"  # The note each kernel probe logs
 NAMED = r"kTLS for sni\.yaml ktls: true names: "
 CORKED = NAMED + r"off while proxy\.config\.ssl\.server\.write_msg_more is set"
@@ -152,6 +157,7 @@ def start_sni_ats(
     ats.records.update(
         {
             "proxy.config.ssl.ktls.enabled": enabled,
+            "proxy.config.http2.write_data_by_reference_min_size": MIN_PAYLOAD,
             "proxy.config.http.connect_ports": f"{ats.https_port} {origin.port}",
             **DEBUG_RECORDS,
             **(records or {}),
@@ -259,23 +265,33 @@ def set_live(ats: ATS, name: str, value: object) -> None:
 @pytest.mark.parametrize("enabled", (0, 1))
 def test_ktls_sni_override(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, enabled: int) -> None:
     """ktls: true switches and ktls: false never tries, whatever proxy.config.ssl.ktls.enabled says; the first matching entry
-    decides, and a name without ktls, matched or not, or no SNI at all follows the record.
+    decides, and a name without ktls, matched or not, or no SNI at all follows the record. Under write_data_by_reference 2, only
+    the switched HTTP/2 sessions write DATA by reference.
 
     :param ats_factory: Proxy factory.
     :param services: Origin factory.
     :param curl: Transport-aware client.
     :param enabled: proxy.config.ssl.ktls.enabled.
     """
-    ats, _ = start_sni_ats(ats_factory, services, enabled)
+    ats, _ = start_sni_ats(ats_factory, services, enabled, {BY_REFERENCE: 2})
     # ktls: true alone makes the kernel worth probing.
     assert metric(ats, "cap.probed") == 1
     for name, ktls in NAMES:
         switches = bool(enabled) if ktls is None else ktls
         switched, disabled = metric(ats, "tx_switched"), metric(ats, "sni_disabled")
-        connections = fetch(ats, curl, name, "--http2") + fetch(ats, curl, name, "--http1.1")
+        sessions, deferred = metric(ats, BY_REFERENCE_SESSIONS), metric(ats, "switch_deferred")
+        h2 = fetch(ats, curl, name, "--http2")
+        connections = h2 + fetch(ats, curl, name, "--http1.1")
         state = f"{name} enabled={enabled}: {close_counters(ats)}"
         assert metric(ats, "tx_switched") - switched == (connections if switches else 0), state
         assert metric(ats, "sni_disabled") - disabled == (connections if ktls is False else 0), state
+        # A deferred switch copies until it lands.
+        referenced = metric(ats, BY_REFERENCE_SESSIONS) - sessions
+        missed = metric(ats, "switch_deferred") - deferred
+        referencing = h2 // len(OBJECTS) * REFERENCING
+        assert (referencing - missed <= referenced <= referencing) if switches else referenced == 0, (
+            f"{referenced} of {referencing}: {state}"
+        )
     assert_clean(ats)
 
 

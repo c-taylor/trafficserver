@@ -206,6 +206,22 @@ TEST_CASE("kTLS cork mode", "[write_more][ktls]")
   delete vc;
 }
 
+TEST_CASE("transports that send iovecs directly", "[write_more][ktls]")
+{
+  auto *plain = new UnixNetVConnection();
+  CHECK(plain->sends_iovecs_directly());
+  delete plain;
+
+  auto *vc = new SSLNetVConnection();
+  CHECK_FALSE(vc->sends_iovecs_directly());
+  Access::ktls_state(vc).state = ktls::ConnState::State::PENDING_FLUSH;
+  CHECK_FALSE(vc->sends_iovecs_directly());
+  Access::ktls_state(vc).state = ktls::ConnState::State::TX;
+  CHECK(vc->sends_iovecs_directly());
+  Access::ktls_state(vc) = {};
+  delete vc;
+}
+
 TEST_CASE("write intent push", "[write_more]")
 {
   auto *vc                   = new UnixNetVConnection();

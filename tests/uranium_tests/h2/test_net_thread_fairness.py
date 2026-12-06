@@ -379,22 +379,52 @@ def test_net_thread_fairness(ats_factory: ATSFactory, services: ServiceFactory, 
 
 
 @LINUX_KTLS
-@pytest.mark.parametrize("cork", (0, 1))
-def test_net_thread_fairness_ktls(ats_factory: ATSFactory, services: ServiceFactory, cork: int) -> None:
-    """Probe latency under bulk load with kTLS TX on every connection, so the kernel encrypts inside sendmsg().
+@pytest.mark.parametrize(
+    ("cork", "by_reference"),
+    (
+        pytest.param(0, 0, id="cork0"),
+        pytest.param(1, 0, id="cork1"),
+        pytest.param(1, 2, id="cork1-data-by-reference"),
+    ),
+)
+def test_net_thread_fairness_ktls(ats_factory: ATSFactory, services: ServiceFactory, cork: int, by_reference: int) -> None:
+    """Probe latency under bulk load with kTLS TX on every connection, so the kernel encrypts inside sendmsg(), and with HTTP/2
+    DATA by reference where the transport sends iovecs directly.
 
     :param ats_factory: Proxy factory.
     :param services: Origin and client factory.
     :param cork: proxy.config.ssl.ktls.cork.
+    :param by_reference: proxy.config.http2.write_data_by_reference.
     """
     require_cpus()
     if not tls_library_is(ats_factory, "BoringSSL"):
         pytest.skip("ATS-managed kTLS needs a BoringSSL build")
-    fair = Fairness(ats_factory, services, True, {"proxy.config.ssl.ktls.enabled": 1, "proxy.config.ssl.ktls.cork": cork})
+    fair = Fairness(
+        ats_factory,
+        services,
+        True,
+        {
+            "proxy.config.ssl.ktls.enabled": 1,
+            "proxy.config.ssl.ktls.cork": cork,
+            "proxy.config.http2.write_data_by_reference": by_reference,
+            # The probes' bodies, at the range minimum, so every HTTP/2 session has DATA to reference.
+            "proxy.config.http2.write_data_by_reference_min_size": PROBE_SIZE,
+        },
+    )
     skip_without_ktls(fair.ats)
     check_fairness(fair)
     # Every inbound TLS connection switched to the kernel.
     assert metric(fair.ats, "tx_switched") == metric(fair.ats, "proxy.process.ssl.total_success_handshake_count_in")
+    # Every HTTP/2 session sends DATA, bulk and probe alike; one switches before it unless its switch was deferred.
+    sessions = metric(fair.ats, "proxy.process.http2.data_by_reference_sessions")
+    h2_connections = metric(fair.ats, "proxy.process.http2.total_client_connections")
+    if by_reference:
+        deferred = metric(fair.ats, "switch_deferred")
+        assert h2_connections - deferred <= sessions <= h2_connections, (
+            f"{sessions} of {h2_connections} HTTP/2 sessions by reference, {deferred} switches deferred"
+        )
+    else:
+        assert sessions == 0
 
 
 @pytest.mark.manual(reason="a measurement with no bound; add -rP or -s to see its numbers")

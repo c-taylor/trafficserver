@@ -36,7 +36,9 @@ def report_of(result: CommandResult) -> dict[str, int]:
     return {key: int(value) for key, value in re.findall(r"^(\w+)=(\d+)$", result.stdout, re.MULTILINE)}
 
 
-@pytest.mark.parametrize("global_mode, override_mode", ((0, 1), (1, 0)), ids=("override-on", "override-off"))
+@pytest.mark.parametrize(
+    "global_mode, override_mode", ((0, 1), (1, 0), (0, 2)), ids=("override-on", "override-off", "override-direct")
+)
 def test_h2_data_by_reference_remap(
     ats_factory: ATSFactory, services: ServiceFactory, global_mode: int, override_mode: int
 ) -> None:
@@ -45,7 +47,7 @@ def test_h2_data_by_reference_remap(
     :param ats_factory: Proxy factory.
     :param services: Origin and client factory.
     :param global_mode: proxy.config.http2.write_data_by_reference in records.yaml, for /drip.
-    :param override_mode: the value conf_remap sets for /override/drip.
+    :param override_mode: the value conf_remap sets for /override/drip; 2 references here too, as h2c sends iovecs directly.
     """
     port = services.allocate_port()
     origin = services.process(
