@@ -92,7 +92,8 @@ std::atomic<SSLConfigParams::KTLSMode> SSLConfigParams::ktls_mode{SSLConfigParam
 #ifdef DEBUG
 int SSLConfigParams::ktls_test_fault = 0;
 #endif
-std::atomic<int> SSLConfigParams::ktls_close_drain_timeout{SSLConfigParams::KTLS_CLOSE_DRAIN_TIMEOUT_DEFAULT_MS};
+std::atomic<bool> SSLConfigParams::ktls_cork{SSLConfigParams::KTLS_CORK_DEFAULT};
+std::atomic<int>  SSLConfigParams::ktls_close_drain_timeout{SSLConfigParams::KTLS_CLOSE_DRAIN_TIMEOUT_DEFAULT_MS};
 
 const uint32_t EARLY_DATA_DEFAULT_SIZE                         = 16384;
 uint32_t       SSLConfigParams::server_max_early_data          = 0;
@@ -755,6 +756,9 @@ SSLConfigParams::initialize(ConfigContext ctx)
     }
   }
   ats_ktls_was_wanted = ats_ktls_wanted;
+  const bool cork     = RecGetRecordInt("proxy.config.ssl.ktls.cork").value_or(KTLS_CORK_DEFAULT) != 0;
+  ktls_cork.store(cork, std::memory_order_relaxed);
+  Dbg(dbg_ctl_ssl_load, "proxy.config.ssl.ktls.cork=%d for new kTLS connections", cork);
   ktls_close_drain_timeout.store(
     RecGetRecordInt("proxy.config.ssl.ktls.close_drain_timeout").value_or(KTLS_CLOSE_DRAIN_TIMEOUT_DEFAULT_MS),
     std::memory_order_relaxed);

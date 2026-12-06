@@ -58,6 +58,7 @@ __all__ = [
     "DEBUG_RECORDS",
     "HOST",
     "LINUX_KTLS",
+    "MAX_RECORD_PAYLOAD",
     "PREFIX",
     "TCP_ULP",
     "add_objects",

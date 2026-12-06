@@ -377,16 +377,18 @@ def test_net_thread_fairness(ats_factory: ATSFactory, services: ServiceFactory, 
 
 
 @LINUX_KTLS
-def test_net_thread_fairness_ktls(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+@pytest.mark.parametrize("cork", (0, 1))
+def test_net_thread_fairness_ktls(ats_factory: ATSFactory, services: ServiceFactory, cork: int) -> None:
     """Probe latency under bulk load with kTLS TX on every connection, so the kernel encrypts inside sendmsg().
 
     :param ats_factory: Proxy factory.
     :param services: Origin and client factory.
+    :param cork: proxy.config.ssl.ktls.cork.
     """
     require_cpus()
     if not tls_library_is(ats_factory, "BoringSSL"):
         pytest.skip("ATS-managed kTLS needs a BoringSSL build")
-    fair = Fairness(ats_factory, services, True, {"proxy.config.ssl.ktls.enabled": 1})
+    fair = Fairness(ats_factory, services, True, {"proxy.config.ssl.ktls.enabled": 1, "proxy.config.ssl.ktls.cork": cork})
     skip_without_ktls(fair.ats)
     check_fairness(fair)
     # Every inbound TLS connection switched to the kernel.

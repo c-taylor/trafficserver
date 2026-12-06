@@ -40,6 +40,7 @@ from uranium_tests.tls.ktls.ktls_helpers import (
 pytestmark = LINUX_KTLS
 
 RECORD_CLIENT = Path(__file__).with_name("tls_record_client.py")
+HALF_CLOSE_CLIENT = Path(__file__).with_name("h2_half_close_client.py")
 CLOSE_CLIENT = Path(__file__).with_name("tls_close_client.py")
 H2_CLOSE_CLIENT = Path(__file__).with_name("h2_close_client.py")
 SMALL = 100
@@ -154,6 +155,40 @@ def test_ktls_peer_fin_first(ats_factory: ATSFactory, services: ServiceFactory) 
     assert report["ended"] in ("eof", "reset") and report["seconds"] < 5, f"{report} {close_counters(ats)}"
     assert metric(ats, "tx_switched") == 1
     assert metric(ats, "close_notify_sent") == 0, f"{report} {close_counters(ats)}"
+    assert_clean(ats)
+
+
+def test_ktls_peer_half_close_h2_bulk(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """A client that sends its FIN during an HTTP/2 bulk transfer and reads on to EOF receives every byte ATS's kernel accepted:
+    no close_notify pushes the open record on that path, so the close must.
+
+    :param ats_factory: Proxy factory.
+    :param services: Origin and client factory.
+    """
+    length = 16 * 1024 * 1024
+    origin = services.origin("origin")
+    add_objects(origin, {"/bulk": length})
+    ats = start_ats(ats_factory, origin, {})
+    if not metric(ats, "cap.cmsg_flush"):
+        pytest.skip("the kernel cannot close a record with a zero-length cmsg, so no pass ends with one open")
+    result = services.process(
+        "half-close-client", [sys.executable, HALF_CLOSE_CLIENT, str(ats.https_port), "/bulk", "--fin-after", str(1024 * 1024)]
+    ).run(timeout=60)
+    assert result.returncode == 0, f"{result.output}\n{close_counters(ats)}"
+    report = json.loads(result.stdout.strip().splitlines()[-1])
+    assert report["fin_sent"], report
+    # A FIN first: ATS closes without close_notify, and every record that arrived is whole.
+    assert report["ended"] == "eof", report
+    assert report["partial_record_bytes"] == 0, report
+    assert report["sha256"] == sha256_of(report["body_len"]), f"body is not a prefix of the object: {report}"
+    sent = [
+        int(n) for n in re.findall(r"kTLS close fd=\d+: (\d+) plaintext bytes sent", "\n".join(debug_lines(ats, "kTLS close fd=")))
+    ]
+    assert len(sent) == 1, sent
+    # The tail of an open record lost at close would leave the client short.
+    assert report["plaintext"] == sent[0], f"{report} ats_sent={sent[0]} {close_counters(ats)}"
+    assert metric(ats, "tx_switched") == 1
+    assert metric(ats, "close_notify_sent") == 0, close_counters(ats)
     assert_clean(ats)
 
 
