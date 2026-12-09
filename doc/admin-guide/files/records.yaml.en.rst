@@ -5399,6 +5399,11 @@ SSL Termination
    ``1`` Enables the use of Kernel TLS..
    ===== ======================================================================
 
+   This setting applies to inbound connections only. |TS| clears
+   ``SSL_OP_ENABLE_KTLS`` on outbound connections, whose socket BIO cannot carry
+   kernel TLS records, so an OpenSSL system configuration cannot enable kTLS on
+   them either.
+
 .. ts:cv:: CONFIG proxy.config.ssl.server.cert_compression.algorithms STRING
    :reloadable:
 
