@@ -23,6 +23,8 @@
 
 #pragma once
 
+#include "tscore/ink_config.h"
+
 #include <openssl/bio.h>
 #include <openssl/ssl.h>
 #include <sys/socket.h>
@@ -35,3 +37,17 @@ BIO *BIO_fastopen_new_for_ssl(SSL *ssl, int fd);
 
 // Set destination address for a BIO for a fastopen TCP socket where the local host is the client.
 void BIO_fastopen_set_dest_addr(BIO *bio, const sockaddr *dest_addr);
+
+// Writes use send(MSG_MORE) whilst *more is true; nullptr keeps write(). The flag must outlive the BIO.
+void BIO_fastopen_set_more_flag(BIO *bio, const bool *more);
+
+// False when the TLS library lacks BIO ex-data, which BIO_fastopen_set_more_flag() needs.
+constexpr bool
+BIO_fastopen_more_flag_supported()
+{
+#if defined(HAVE_BIO_GET_EX_NEW_INDEX) && defined(HAVE_BIO_GET_EX_DATA) && defined(HAVE_BIO_SET_EX_DATA)
+  return true;
+#else
+  return false;
+#endif
+}

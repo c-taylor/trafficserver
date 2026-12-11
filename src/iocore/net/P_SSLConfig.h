@@ -139,6 +139,8 @@ struct SSLConfigParams : public ConfigInfo {
   char *keylog_file;
 
   static bool ssl_ktls_enabled;
+  // proxy.config.ssl.server.write_msg_more where it can apply; Read by net threads without the config lock.
+  static std::atomic<bool> ssl_write_msg_more;
 
   static uint32_t server_max_early_data;
   static uint32_t server_recv_max_early_data;

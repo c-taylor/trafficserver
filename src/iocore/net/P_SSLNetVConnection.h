@@ -85,6 +85,14 @@ constexpr uint32_t SSL_MAX_TLS_RECORD_SIZE           = 16383; // 2^14 - 1
 constexpr int64_t  SSL_DEF_TLS_RECORD_BYTE_THRESHOLD = 1000000;
 constexpr int      SSL_DEF_TLS_RECORD_MSEC_THRESHOLD = 1000;
 
+/// Heuristic: Whether records are sized to one packet, by dynamic sizing below its byte threshold or by a small max_record_size.
+constexpr bool
+tls_small_records(int max_record_size, int64_t bytes_sent)
+{
+  return (max_record_size == -1 && bytes_sent < SSL_DEF_TLS_RECORD_BYTE_THRESHOLD) ||
+         (max_record_size > 0 && max_record_size <= static_cast<int>(SSL_DEF_TLS_RECORD_SIZE));
+}
+
 struct SSLCertLookup;
 
 enum class SslVConnOp {
@@ -434,6 +442,10 @@ private:
   int sent_cert = 0;
 
   int64_t redoWriteSize = 0;
+
+  // proxy.config.ssl.server.write_msg_more: The write BIO reads _tcp_more.
+  bool _tcp_more_enabled = false;
+  bool _tcp_more         = false;
 
   // Null-terminated string, or nullptr if there is no SNI server name.
   std::unique_ptr<char[]> _ca_cert_file;

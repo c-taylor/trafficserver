@@ -1,0 +1,54 @@
+/** @file
+
+  How SSLNetVConnection slices a write pass into SSL_write calls under MSG_MORE corking.
+
+  @section license License
+
+  Licensed to the Apache Software Foundation (ASF) under one
+  or more contributor license agreements.  See the NOTICE file
+  distributed with this work for additional information
+  regarding copyright ownership.  The ASF licenses this file
+  to you under the Apache License, Version 2.0 (the
+  "License"); you may not use this file except in compliance
+  with the License.  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+ */
+
+#pragma once
+
+#include <cstdint>
+
+/// Maximum TLS plaintext per record (SSL3_RT_MAX_PLAIN_LENGTH).
+constexpr int64_t TLS_MAX_PLAINTEXT = 16384;
+
+/// The next SSL_write under MSG_MORE corking: Its length, and whether its records are sent with MSG_MORE.
+struct TLSCorkSlice {
+  int64_t len;
+  bool    more;
+
+  bool operator==(const TLSCorkSlice &) const = default;
+};
+
+/// Cork every SSL_write of a pass but the last; Cut a last one over one record so its final record is written alone and
+/// pushes, except on a retry, which must keep its length. @a small_records leaves the write uncorked.
+constexpr TLSCorkSlice
+tls_cork_slice(int64_t len, int64_t total_written, int64_t towrite, bool is_retry, bool small_records)
+{
+  if (small_records) {
+    return {len, false};
+  }
+  bool ends_pass = total_written + len == towrite;
+  if (ends_pass && !is_retry && len > TLS_MAX_PLAINTEXT) {
+    const int64_t tail  = len % TLS_MAX_PLAINTEXT;
+    len                -= tail != 0 ? tail : TLS_MAX_PLAINTEXT;
+    ends_pass           = false;
+  }
+  return {len, !ends_pass};
+}

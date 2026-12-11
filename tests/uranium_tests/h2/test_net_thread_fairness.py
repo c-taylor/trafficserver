@@ -71,11 +71,13 @@ TEARDOWN_S = 2.0  # cache_hit_fresh counts at transaction teardown, just after t
 # lands in the probe latencies.
 MIN_CPUS = 6
 PROBES = ("h1", "h2", "h2_shared")
-# One case per configuration: Transport and the records it sets. Both HTTP/2 water marks on plaintext, the default on TLS.
+# One case per configuration: Transport and the records it sets. Both HTTP/2 water marks on plaintext, the default on TLS, and
+# TLS with records corked by MSG_MORE.
 CASES = (
     pytest.param("plain", {}, id="plain"),
     pytest.param("plain", {H2_WATER_MARK: 131072}, id="plain-h2-water-mark-128k"),
     pytest.param("tls", {}, id="tls"),
+    pytest.param("tls", {"proxy.config.ssl.server.write_msg_more": 1}, id="tls-write-msg-more"),
 )
 MANY_STREAMS = (8, 16)
 MANY_WINDOW = 16 * 1024 * 1024  # The many-stream client's stream and connection windows

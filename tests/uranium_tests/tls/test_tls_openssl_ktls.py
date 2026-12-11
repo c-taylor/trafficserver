@@ -17,18 +17,14 @@
 
 import hashlib
 import os
-import re
-import shutil
-import socket
-import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 from tools.uranium.services import ATSFactory, Curl, ServiceFactory
+from uranium_tests.tls.openssl_ktls import kernel_has_ulp, openssl_cli_has_ktls, openssl_release
 
 TLS_STAT = Path("/proc/net/tls_stat")
-TCP_ULP = 31  # include/uapi/linux/tcp.h
 LENGTH = 1024 * 1024 + 123
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs Linux kTLS")
@@ -38,16 +34,6 @@ def body_of(length: int) -> str:
     return "".join(f"{i:07x}\n" for i in range(0, length, 8))[:length]
 
 
-def kernel_has_ulp() -> bool:
-    """Whether a TCP socket here can take the TLS ULP; The setsockopt loads tls.ko on demand, as OpenSSL's does."""
-    with socket.create_server(("127.0.0.1", 0)) as listener, socket.create_connection(listener.getsockname()) as client:
-        try:
-            client.setsockopt(socket.IPPROTO_TCP, TCP_ULP, b"tls")
-        except OSError:
-            return False
-    return True
-
-
 def tx_sw() -> int:
     """TlsTxSw: Connections whose transmit the kernel switched to software kTLS, in this network namespace."""
     for line in TLS_STAT.read_text().splitlines():
@@ -55,23 +41,6 @@ def tx_sw() -> int:
         if len(fields) == 2 and fields[0] == "TlsTxSw":
             return int(fields[1])
     raise AssertionError(f"no TlsTxSw in {TLS_STAT}")
-
-
-def openssl_release(version: str) -> tuple[int, int] | None:
-    """Major and minor version from an "OpenSSL x.y.z ..." version string."""
-    match = re.match(r"OpenSSL (\d+)\.(\d+)\.", version)
-    return (int(match.group(1)), int(match.group(2))) if match else None
-
-
-def openssl_cli_has_ktls(release: tuple[int, int]) -> bool:
-    """Whether the openssl CLI is the release ATS links and was built with kTLS (its s_server offers -ktls)."""
-    if shutil.which("openssl") is None:
-        return False
-    version = subprocess.run(("openssl", "version"), capture_output=True, text=True, check=False).stdout
-    if openssl_release(version) != release:
-        return False
-    usage = subprocess.run(("openssl", "s_server", "-help"), capture_output=True, text=True, check=False)
-    return "-ktls" in usage.stdout + usage.stderr
 
 
 def test_tls_openssl_ktls(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:

@@ -33,6 +33,7 @@
 #include "P_SSLClientUtils.h"
 #include "P_SSLNetVConnection.h"
 #include "P_UnixNetProcessor.h"
+#include "TLSWriteSlice.h"
 #include "iocore/net/NetHandler.h"
 #include "iocore/net/NetVConnection.h"
 #include "iocore/net/ProxyProtocol.h"
@@ -74,6 +75,8 @@ using namespace std::literals;
 
 ClassAllocator<SSLNetVConnection, false> sslNetVCAllocator("sslNetVCAllocator");
 
+static_assert(TLS_MAX_PLAINTEXT == SSL3_RT_MAX_PLAIN_LENGTH);
+
 namespace
 {
 DbgCtl dbg_ctl_ssl_early_data{"ssl_early_data"};
@@ -89,6 +92,7 @@ DbgCtl dbg_ctl_ssl_shutdown{"ssl-shutdown"};
 DbgCtl dbg_ctl_ssl_alpn{"ssl_alpn"};
 DbgCtl dbg_ctl_ssl_origin_session_cache{"ssl.origin_session_cache"};
 DbgCtl dbg_ctl_proxyprotocol{"proxyprotocol"};
+DbgCtl dbg_ctl_net_write_more{"net_write_more"};
 
 const char *
 resolve_client_ca_cert_path(const SSLConfigParams *params, const char *path, std::string &storage)
@@ -122,7 +126,18 @@ SSLNetVConnection::_make_ssl_connection(SSL_CTX *ctx)
     } else {
       this->initialize_handshake_buffers();
       BIO *rbio = BIO_new(BIO_s_mem());
-      BIO *wbio = BIO_new_socket(this->get_socket(), BIO_NOCLOSE);
+      BIO *wbio;
+      // Unix domain sockets have no segments to coalesce.
+      if (SSLConfigParams::ssl_write_msg_more.load(std::memory_order_relaxed) && !ats_is_unix(this->get_remote_addr())) {
+        // ATS socket BIO without a destination address: No TFO.
+        wbio = BIO_fastopen_new_for_ssl(this->ssl, this->get_socket());
+        // The BIO points into this VC, so _prepareForMigration() refuses it.
+        BIO_fastopen_set_more_flag(wbio, &this->_tcp_more);
+        this->_tcp_more_enabled = true;
+        Dbg(dbg_ctl_net_write_more, "cork BIO fd=%d", this->get_socket());
+      } else {
+        wbio = BIO_new_socket(this->get_socket(), BIO_NOCLOSE);
+      }
       BIO_set_mem_eof_return(wbio, -1);
       SSL_set_bio(ssl, rbio, wbio);
 
@@ -773,6 +788,8 @@ SSLNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf
   // Caller bounds towrite by read_avail(); asserting lets the loop skip an O(n) chain walk.
   ink_assert(towrite <= buf.reader()->read_avail());
 
+  const bool small_records = tls_small_records(SSLConfigParams::ssl_maxrecord, sslTotalBytesSent);
+
   ERR_clear_error();
   do {
     IOBufferReader *reader = buf.reader();
@@ -785,6 +802,7 @@ SSLNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf
     //
     // TS-4424: Don't mess with record size if last SSL_write failed with
     // needs write
+    const bool is_retry = redoWriteSize != 0;
     if (redoWriteSize) {
       l             = redoWriteSize;
       redoWriteSize = 0;
@@ -823,9 +841,18 @@ SSLNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf
       write_block = reader->start();
     }
 
+    // Cork all but the pass's last record. A negotiated RFC 6066 max_fragment_length makes the last SSL_write several
+    // records, all pushed.
+    if (_tcp_more_enabled) {
+      const TLSCorkSlice cork = tls_cork_slice(l, total_written, towrite, is_retry, small_records);
+      l                       = cork.len;
+      _tcp_more               = cork.more;
+    }
+
     try_to_write       = l;
     num_really_written = 0;
-    Dbg(dbg_ctl_v_ssl, "b=%p l=%" PRId64, write_block, l);
+    Dbg(dbg_ctl_v_ssl, "b=%p l=%" PRId64 " left=%" PRId64 " retry=%d more=%d", write_block, l, towrite - total_written, is_retry,
+        _tcp_more);
     err = this->_ssl_write_buffer(write_block, l, num_really_written);
 
     // We wrote all that we thought we should
@@ -838,6 +865,9 @@ SSLNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf
         total_written);
     Metrics::Counter::increment(net_rsb.calls_to_write);
   } while (num_really_written == try_to_write && total_written < towrite);
+
+  // Handshake, KeyUpdate and close_notify writes must not be corked.
+  _tcp_more = false;
 
   if (total_written > 0) {
     sslLastWriteTime   = now;
@@ -1068,6 +1098,8 @@ SSLNetVConnection::clear()
   sslLastWriteTime            = 0;
   sslTotalBytesSent           = 0;
   sslClientRenegotiationAbort = false;
+  _tcp_more_enabled           = false;
+  _tcp_more                   = false;
   hookOpRequested             = SslVConnOp::SSL_HOOK_OP_DEFAULT;
 
   free_handshake_buffers();
@@ -2182,6 +2214,8 @@ SSLNetVConnection::set_ca_cert_file(std::string_view file, std::string_view dir)
 void *
 SSLNetVConnection::_prepareForMigration()
 {
+  // The corking write BIO points into this VC; Only outbound VCs migrate, and only inbound ones cork.
+  ink_release_assert(!_tcp_more_enabled);
   SSL *save_ssl = this->ssl;
 
   this->_unbindSSLObject();

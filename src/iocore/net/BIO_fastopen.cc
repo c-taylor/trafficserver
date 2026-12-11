@@ -36,7 +36,10 @@ namespace
 
 #if defined(HAVE_BIO_GET_EX_NEW_INDEX) && defined(HAVE_BIO_GET_EX_DATA) && defined(HAVE_BIO_SET_EX_DATA)
 
-class ExData
+enum ExSlot { DEST_ADDR, MORE_FLAG };
+
+// One BIO ex-data index per slot.
+template <ExSlot Slot> class ExData
 {
 public:
   // Pseudo-namespace
@@ -95,14 +98,28 @@ private:
 inline void
 set_dest_addr_for_bio(BIO *b, void *dest_addr)
 {
-  ink_assert(BIO_set_ex_data(b, ExData::idx(), dest_addr) == 1);
+  ink_assert(BIO_set_ex_data(b, ExData<DEST_ADDR>::idx(), dest_addr) == 1);
 }
 
 inline void *
 get_dest_addr_for_bio(BIO *b)
 {
-  return BIO_get_ex_data(b, ExData::idx());
+  return BIO_get_ex_data(b, ExData<DEST_ADDR>::idx());
 }
+
+inline void
+set_more_flag_for_bio(BIO *b, const bool *more)
+{
+  ink_release_assert(BIO_set_ex_data(b, ExData<MORE_FLAG>::idx(), const_cast<bool *>(more)) == 1);
+}
+
+#ifdef MSG_MORE
+inline const bool *
+get_more_flag_for_bio(BIO *b)
+{
+  return static_cast<const bool *>(BIO_get_ex_data(b, ExData<MORE_FLAG>::idx()));
+}
+#endif
 
 #else // no BIO ex data in SSL library
 
@@ -119,6 +136,20 @@ get_dest_addr_for_bio(BIO *b)
 {
   return BIO_get_data(b);
 }
+
+// The only data slot holds the destination address: No MSG_MORE.
+inline void
+set_more_flag_for_bio(BIO * /* b */, const bool * /* more */)
+{
+}
+
+#ifdef MSG_MORE
+inline const bool *
+get_more_flag_for_bio(BIO * /* b */)
+{
+  return nullptr;
+}
+#endif
 
 #endif
 
@@ -225,6 +256,11 @@ fastopen_bwrite(BIO *bio, const char *in, int insz)
     }
 
     set_dest_addr_for_bio(bio, nullptr);
+#ifdef MSG_MORE
+  } else if (const bool *more = get_more_flag_for_bio(bio); more != nullptr && *more) {
+    // More records of this write pass follow.
+    err = sock.send(in, insz, MSG_MORE);
+#endif
   } else {
     err = sock.write(in, insz);
   }
@@ -337,4 +373,10 @@ void
 BIO_fastopen_set_dest_addr(BIO *bio, const sockaddr *dest_addr)
 {
   set_dest_addr_for_bio(bio, const_cast<sockaddr *>(dest_addr));
+}
+
+void
+BIO_fastopen_set_more_flag(BIO *bio, const bool *more)
+{
+  set_more_flag_for_bio(bio, more);
 }
