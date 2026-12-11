@@ -248,3 +248,27 @@ TEST_CASE("Override the HTTP/2 write time threshold per transaction", "[api][ove
   CHECK(txn.txn_conf().http2_write_time_threshold == 0);
   CHECK(txn.global_conf().http2_write_time_threshold == global);
 }
+
+TEST_CASE("Override HTTP/2 DATA by reference per transaction", "[api][overridable-config]")
+{
+  TestHttpTxn            txn;
+  TSOverridableConfigKey key;
+  TSRecordDataType       type;
+  TSMgmtInt              actual;
+
+  REQUIRE(TSHttpTxnConfigFind("proxy.config.http2.write_data_by_reference", -1, &key, &type) == TS_SUCCESS);
+  CHECK(key == TS_CONFIG_HTTP2_WRITE_DATA_BY_REFERENCE);
+  CHECK(type == TS_RECORDDATATYPE_INT);
+
+  TSMgmtInt const global = txn.global_conf().http2_write_data_by_reference;
+  REQUIRE(TSHttpTxnConfigIntGet(txn, key, &actual) == TS_SUCCESS);
+  CHECK(actual == global);
+
+  // The opposite of the global value, as conf_remap sets it for one rule; Http2Stream reads txn_conf.
+  TSMgmtInt const mode = global == 0 ? 1 : 0;
+  REQUIRE(TSHttpTxnConfigIntSet(txn, key, mode) == TS_SUCCESS);
+  REQUIRE(TSHttpTxnConfigIntGet(txn, key, &actual) == TS_SUCCESS);
+  CHECK(actual == mode);
+  CHECK(txn.txn_conf().http2_write_data_by_reference == mode);
+  CHECK(txn.global_conf().http2_write_data_by_reference == global);
+}
