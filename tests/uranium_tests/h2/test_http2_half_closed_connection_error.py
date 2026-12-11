@@ -19,13 +19,24 @@ import sys
 
 import pytest
 
-from tools.uranium.services import ATS, ATSFactory, CommandResult, ProcessService, ServiceFactory, wait_for_file_lines
+from tools.uranium.services import (
+    ATS,
+    ATSFactory,
+    CommandResult,
+    ProcessService,
+    ServiceFactory,
+    record_range,
+    wait_for_file_lines,
+)
 
 TEST_DIRECTORY = Path(__file__).parent
-# Long enough that the retransmit timer cannot write a DATA frame queued
-# without a flush before the session closes. The client fails if the close
-# takes more than 2 s after the error.
-WRITE_TIME_THRESHOLD_MS = 10000
+CORK_TIMEOUT = "proxy.config.http2.cork.timeout"
+# The range maximum: The longest the cork timer holds a DATA frame queued
+# without a flush.
+CORK_TIMEOUT_MS = 1000
+# The client fails if the close takes longer than this after the error, so a
+# close within it was not the cork timer's.
+MAX_CLOSE_DELAY_S = 0.5
 
 
 def configure_ats(ats_factory: ATSFactory, *, _origin_port: int, _poll_event: bool) -> ATS:
@@ -46,7 +57,8 @@ def configure_ats(ats_factory: ATSFactory, *, _origin_port: int, _poll_event: bo
         {
             "proxy.config.diags.debug.enabled": 1,
             "proxy.config.diags.debug.tags": "http2|net_poll_event",
-            "proxy.config.http2.write_time_threshold": WRITE_TIME_THRESHOLD_MS,
+            "proxy.config.http2.cork.enabled": 1,
+            CORK_TIMEOUT: CORK_TIMEOUT_MS,
         }
     )
     if _poll_event:
@@ -74,6 +86,8 @@ def configure_client(services: ServiceFactory, *, _ats: ATS, _origin_port: int) 
             str(_ats.https_port),
             str(_origin_port),
             _ats.traffic_out,
+            "--max-close-delay",
+            str(MAX_CLOSE_DELAY_S),
         ),
     )
 
@@ -125,4 +139,5 @@ def test_http2_half_closed_connection_error(poll_event: bool, ats_factory: ATSFa
     _client = configure_client(services, _ats=_ats, _origin_port=_origin_port)
 
     _ats.start()
+    assert record_range(_ats, CORK_TIMEOUT)[1] == CORK_TIMEOUT_MS
     verify(_client.run(timeout=30), _ats=_ats, _poll_event=poll_event)

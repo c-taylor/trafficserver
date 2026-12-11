@@ -1661,8 +1661,8 @@ Http2ConnectionState::destroy()
     _data_event->cancel();
   }
 
-  if (retransmit_event) {
-    retransmit_event->cancel();
+  if (cork_event) {
+    cork_event->cancel();
   }
   // release the mutex after the events are cancelled and sessions are destroyed.
   mutex = nullptr; // magic happens - assigning to nullptr frees the ProxyMutex
@@ -1749,8 +1749,8 @@ Http2ConnectionState::main_event_handler(int event, void *edata)
     _priority_event = nullptr;
   } else if (edata == _data_event) {
     _data_event = nullptr;
-  } else if (edata == retransmit_event) {
-    retransmit_event = nullptr;
+  } else if (edata == cork_event) {
+    cork_event = nullptr;
   }
   ++recursion;
 
@@ -1769,8 +1769,8 @@ Http2ConnectionState::main_event_handler(int event, void *edata)
     // not a tunnel, every DATA frame but the last is queued with
     // flush=false, and on a session a graceful shutdown already half-closed,
     // the error sends no GOAWAY that would flush them. They would wait for
-    // the retransmit timer (write_time_threshold, 100 ms by default), long
-    // after this wait gives up. Then wait for them 1 ms at a time, at most
+    // the cork timer (proxy.config.http2.cork.timeout), which can outlast
+    // this wait. Then wait for them 1 ms at a time, at most
     // FINI_WRITE_WAIT_MAX times. This bounds the wait; it does not guarantee
     // delivery.
     if (scheduled_fini && this->session != nullptr && this->session->has_unsent_data()) {
@@ -1809,6 +1809,7 @@ Http2ConnectionState::main_event_handler(int event, void *edata)
   } break;
 
   case HTTP2_SESSION_EVENT_XMIT: {
+    // The cork timeout expired.
     REMEMBER(event, this->recursion);
     SCOPED_MUTEX_LOCK(lock, this->mutex, this_ethread());
     this->session->flush();
@@ -1865,6 +1866,10 @@ Http2ConnectionState::main_event_handler(int event, void *edata)
     break;
   }
 
+  if (event == HTTP2_SESSION_EVENT_PRIO || event == HTTP2_SESSION_EVENT_DATA || event == HTTP2_SESSION_EVENT_XMIT) {
+    this->_ensure_flush_due();
+  }
+
   --recursion;
   if (recursion == 0 && session && !session->is_recursing()) {
     if (this->session->ready_to_free()) {
@@ -1895,8 +1900,8 @@ Http2ConnectionState::state_closed(int event, void *edata)
     _data_event = nullptr;
   } else if (edata == shutdown_cont_event) {
     shutdown_cont_event = nullptr;
-  } else if (edata == retransmit_event) {
-    retransmit_event = nullptr;
+  } else if (edata == cork_event) {
+    cork_event = nullptr;
   }
   return 0;
 }
@@ -2488,25 +2493,46 @@ Http2ConnectionState::schedule_stream_to_send_data_frames(Http2Stream *stream)
 }
 
 void
-Http2ConnectionState::schedule_retransmit(ink_hrtime t)
+Http2ConnectionState::arm_cork_timer()
 {
-  Http2StreamDebug(session, 0, "Scheduling retransmitting data frames");
+  // Armed at most once, so the first deadline holds.
+  if (cork_event != nullptr) {
+    return;
+  }
   SCOPED_MUTEX_LOCK(lock, this->mutex, this_ethread());
-
-  if (retransmit_event == nullptr) {
+  if (cork_event == nullptr) {
+    Http2StreamDebug(session, 0, "Arming cork flush in %u ms", Http2::cork_timeout);
     SET_HANDLER(&Http2ConnectionState::main_event_handler);
-    retransmit_event = this_ethread()->schedule_in(static_cast<Continuation *>(this), t, HTTP2_SESSION_EVENT_XMIT);
+    cork_event = this_ethread()->schedule_in(static_cast<Continuation *>(this), HRTIME_MSECONDS(Http2::cork_timeout),
+                                             HTTP2_SESSION_EVENT_XMIT);
   }
 }
 
 void
-Http2ConnectionState::cancel_retransmit()
+Http2ConnectionState::cancel_cork_timer()
 {
-  Http2StreamDebug(session, 0, "Canceling retransmitting data frames");
+  // Tested before the lock: This runs on every flush.
+  if (cork_event == nullptr) {
+    return;
+  }
   SCOPED_MUTEX_LOCK(lock, this->mutex, this_ethread());
-  if (retransmit_event != nullptr) {
-    retransmit_event->cancel();
-    retransmit_event = nullptr;
+  if (cork_event != nullptr) {
+    Http2StreamDebug(session, 0, "Cancelling cork flush");
+    cork_event->cancel();
+    cork_event = nullptr;
+  }
+}
+
+void
+Http2ConnectionState::_ensure_flush_due()
+{
+  // A closing session is not written to again.
+  if (session == nullptr || fini_received || session->ready_to_free()) {
+    return;
+  }
+  if (session->pending_sending_data_size() > 0 && cork_event == nullptr && _priority_event == nullptr) {
+    ink_assert(!"pending frames have neither the cork timer nor a priority pass to write them");
+    this->arm_cork_timer();
   }
 }
 
@@ -2515,8 +2541,14 @@ Http2ConnectionState::send_data_frames_depends_on_priority()
 {
   Http2DependencyTree::Node *node = dependency_tree->top();
 
-  // No node to send or no connection level window left
-  if (node == nullptr || _peer_rwnd <= 0) {
+  // Nothing left to send.
+  if (node == nullptr) {
+    this->session->flush_or_arm_cork();
+    return;
+  }
+  // No connection window: The peer needs the pending data before it sends WINDOW_UPDATE.
+  if (_peer_rwnd <= 0) {
+    this->session->flush();
     return;
   }
 
@@ -2546,6 +2578,11 @@ Http2ConnectionState::send_data_frames_depends_on_priority()
     stream->initiating_close();
     break;
   }
+  case Http2SendDataFrameResult::NO_PAYLOAD:
+    // A dry stream is written at once on this path; The cork timer applies to send_data_frames().
+    this->session->flush();
+    dependency_tree->deactivate(node, len);
+    break;
   default:
     // When no stream level window left, deactivate node once and wait window_update frame
     dependency_tree->deactivate(node, len);
@@ -2575,6 +2612,8 @@ Http2ConnectionState::send_a_data_frame(Http2Stream *stream, size_t &payload_len
 
   if (!resp_reader) {
     Http2StreamDebug(this->session, stream->get_id(), "couldn't get data reader");
+    // As if the stream had run dry.
+    this->session->flush_or_arm_cork();
     return Http2SendDataFrameResult::ERROR;
   }
 
@@ -2635,7 +2674,7 @@ Http2ConnectionState::send_a_data_frame(Http2Stream *stream, size_t &payload_len
   // OK if there is no body yet. Otherwise continue on to send a DATA frame and delete the stream
   if ((!stream->is_write_vio_done() || stream->expect_send_trailer()) && payload_length == 0) {
     Http2StreamDebug(this->session, stream->get_id(), "No payload");
-    this->session->flush();
+    // The caller flushes or arms the cork timer.
     return Http2SendDataFrameResult::NO_PAYLOAD;
   }
 
@@ -2719,7 +2758,21 @@ Http2ConnectionState::send_data_frames(Http2Stream *stream)
       schedule_stream_to_send_data_frames(stream);
     }
   }
+  // The stream has run dry; NO_WINDOW, NOT_WRITE_AVAIL and ERROR have already flushed or armed the cork timer.
+  if (result == Http2SendDataFrameResult::NO_PAYLOAD || (result == Http2SendDataFrameResult::NO_ERROR && !more_data)) {
+    // Without window the peer needs the pending data before it sends WINDOW_UPDATE.
+    if (this->get_peer_rwnd() <= 0 || stream->get_peer_rwnd() <= 0) {
+      this->session->flush();
+    } else {
+      this->session->flush_or_arm_cork();
+    }
+  }
+  // Before signal_write_event(), which can free the session.
+  if (result != Http2SendDataFrameResult::DONE) {
+    this->_ensure_flush_due();
+  }
   if (!more_data && result != Http2SendDataFrameResult::DONE) {
+    // Last: signal_write_event() can free the stream.
     // When a trailer follows, the last DATA frame does not end the stream, so there is no DONE to
     // finish the write. Finish it here, once, when this call sent the last of the body.
     bool const body_done = sent_data && stream->expect_send_trailer() && stream->is_write_vio_done();

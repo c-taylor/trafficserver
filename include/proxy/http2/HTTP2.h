@@ -462,7 +462,8 @@ public:
   static uint32_t write_buffer_block_size;
   static int64_t  write_buffer_block_size_index;
   static float    write_size_threshold;
-  static uint32_t write_time_threshold;
+  static uint32_t cork_enabled;
+  static uint32_t cork_timeout;
   static uint32_t buffer_water_mark;
 
   static void init();

@@ -132,8 +132,10 @@ def test_services_facade_reexports_focused_implementations() -> None:
         "debug_lines": "tools.uranium.services.service_utils",
         "debug_records": "tools.uranium.services.service_utils",
         "parse_record_description": "tools.uranium.services.service_utils",
+        "parse_record_range": "tools.uranium.services.service_utils",
         "record_default": "tools.uranium.services.service_utils",
         "record_description": "tools.uranium.services.service_utils",
+        "record_range": "tools.uranium.services.service_utils",
         "send_tcp": "tools.uranium.services.service_utils",
         "wait_for_debug_lines": "tools.uranium.services.service_utils",
         "wait_for_file_lines": "tools.uranium.services.service_utils",
@@ -164,6 +166,16 @@ def test_parse_record_description_reads_traffic_ctl_fields() -> None:
     assert fields["Syntax Check"] == "[0-1]"
     assert fields["Raw Stat Block"] == "0"
     assert fields["Odd"] == "a:b"
+
+
+def test_parse_record_range_reads_integer_bounds() -> None:
+    """Inclusive bounds, including negative ones; Other syntax checks are rejected."""
+
+    assert service_api.parse_record_range("[0-1000]") == (0, 1000)
+    assert service_api.parse_record_range("[-1-2]") == (-1, 2)
+    for check in ("^[0-9]+$", "", "[0-]"):
+        with pytest.raises(ValueError):
+            service_api.parse_record_range(check)
 
 
 def test_procedural_sandbox_preserves_name_and_cleans_previous_run(tmp_path: Path) -> None:

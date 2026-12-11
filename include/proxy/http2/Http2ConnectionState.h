@@ -158,8 +158,8 @@ public:
   void                     schedule_stream_to_send_priority_frames(Http2Stream *stream);
   void                     send_data_frames_depends_on_priority();
   void                     schedule_stream_to_send_data_frames(Http2Stream *stream);
-  void                     schedule_retransmit(ink_hrtime t);
-  void                     cancel_retransmit();
+  void                     arm_cork_timer();
+  void                     cancel_cork_timer();
   void                     send_data_frames(Http2Stream *stream);
   Http2SendDataFrameResult send_a_data_frame(Http2Stream *stream, size_t &payload_length);
   void                     send_headers_frame(Http2Stream *stream);
@@ -303,6 +303,9 @@ private:
    * @return The result of checking whether the SETTINGS frame can be sent.
    */
   Http2Error _check_outgoing_settings_frame(const Http2ConnectionSettings &new_settings, bool send_empty) const;
+
+  // Arm the cork timer if pending frames have neither it nor a priority pass to write them; Debug builds assert instead.
+  void _ensure_flush_due();
 
   /** Calculate the maximum SETTINGS frames that can await peer ACKs.
    *
@@ -494,7 +497,7 @@ private:
   Event             *zombie_event        = nullptr;
   Event             *_priority_event     = nullptr;
   Event             *_data_event         = nullptr;
-  Event             *retransmit_event    = nullptr;
+  Event             *cork_event          = nullptr;
 
   int32_t configured_max_settings_frames_per_minute     = 0;
   int32_t configured_max_ping_frames_per_minute         = 0;
