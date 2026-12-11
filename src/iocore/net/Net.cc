@@ -31,6 +31,8 @@
 #include "P_Net.h"
 #include "P_UnixNet.h"
 
+#include "tscore/ink_platform.h"
+
 NetStatsBlock net_rsb;
 
 // All in milli-seconds
@@ -38,6 +40,34 @@ int net_event_period   = 10;
 int net_accept_period  = 10;
 int net_retry_delay    = 10;
 int net_throttle_delay = 50; /* milliseconds */
+
+std::atomic<bool> net_write_msg_more{false};
+
+namespace
+{
+DbgCtl dbg_ctl_net_write_more{"net_write_more"};
+
+void
+set_net_write_msg_more(RecInt value)
+{
+#if !defined(MSG_MORE) || !defined(TCP_CORK)
+  if (value) {
+    Warning("proxy.config.net.write_msg_more is set but MSG_MORE is not available; ignoring");
+    value = 0;
+  }
+#endif
+  net_write_msg_more.store(value != 0, std::memory_order_relaxed);
+  Dbg(dbg_ctl_net_write_more, "proxy.config.net.write_msg_more=%d for new connections", value != 0);
+}
+
+int
+net_write_msg_more_updated(const char * /* name ATS_UNUSED */, RecDataT /* type ATS_UNUSED */, RecData data,
+                           void * /* cookie ATS_UNUSED */)
+{
+  set_net_write_msg_more(data.rec_int);
+  return REC_ERR_OKAY;
+}
+} // namespace
 
 // For the in/out congestion control: ToDo: this probably would be better as ports: specifications
 std::string net_ccp_in;
@@ -55,6 +85,9 @@ configure_net()
   // These are not reloadable
   net_event_period  = RecGetRecordInt("proxy.config.net.event_period").value_or(0);
   net_accept_period = RecGetRecordInt("proxy.config.net.accept_period").value_or(0);
+
+  RecRegisterConfigUpdateCb("proxy.config.net.write_msg_more", net_write_msg_more_updated, nullptr);
+  set_net_write_msg_more(RecGetRecordInt("proxy.config.net.write_msg_more").value_or(0));
 
   if (auto rec_str{RecGetRecordStringAlloc("proxy.config.net.tcp_congestion_control_in")}; rec_str && !rec_str.value().empty()) {
     net_ccp_in = std::move(rec_str.value());
