@@ -31,6 +31,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 
 #include "tscore/ink_sock.h"
@@ -39,6 +40,9 @@
 #include "P_Connection.h"
 #include "P_NetAccept.h"
 #include "iocore/net/NetEvent.h"
+#ifdef DEBUG
+#include "UnsentTailCheck.h"
+#endif
 
 #if defined(HAVE_STRUCT_MPTCP_INFO_SUBFLOWS)
 #include <linux/mptcp.h>
@@ -48,10 +52,25 @@ class UnixNetVConnection;
 class NetHandler;
 struct PollDescriptor;
 
+// proxy.config.net.write_msg_more where it can apply; Connections latch it as they start.
+extern std::atomic<bool> net_write_msg_more;
+
+// Whether a plaintext sendmsg() of a write pass carries MSG_MORE: Every one but the pass's last, and that too under write intent.
+constexpr bool
+plain_msg_more(bool corks, bool write_more, int64_t total_written, int64_t try_to_write, int64_t towrite)
+{
+  return corks && (write_more || total_written + try_to_write < towrite);
+}
+
+// Send the partial segment a MSG_MORE send left queued on fd by clearing TCP_CORK: 0, or -errno.
+int push_corked_tail(int fd);
+
 // WARNING:  many or most of the member functions of UnixNetVConnection should only be used when it is instantiated
 // directly.  They should not be used when UnixNetVConnection is a base class.
 class UnixNetVConnection : public NetVConnection, public NetEvent
 {
+  friend struct WriteMoreTestAccess;
+
 public:
   VIO *do_io_read(Continuation *c, int64_t nbytes, MIOBuffer *buf) override;
   VIO *do_io_write(Continuation *c, int64_t nbytes, IOBufferReader *buf, bool owner = false) override;
@@ -244,6 +263,7 @@ public:
   void set_remote_addr(const sockaddr *) override;
   int  set_tcp_congestion_control(tcp_congestion_control_side side) override;
   void apply_options() override;
+  void set_write_more(bool more) override;
 
   // set_context() should be called before calling this member function.
   void mark_as_tunnel_endpoint() override;
@@ -281,6 +301,25 @@ protected:
 
   int _readSignalError(NetHandler *nh, int lerrno);
   int _writeSignalError(NetHandler *nh, int lerrno);
+
+  // Send a partial segment a MSG_MORE write left queued.
+  void _push_corked_tail();
+  // How writes cork: With MSG_MORE (plaintext sendmsg() or the TLS corking BIO), or not at all.
+  enum class CorkMode : uint8_t { NONE, PLAIN };
+  virtual CorkMode _cork_mode();
+  // Latch proxy.config.net.write_msg_more as the connection starts, so a reload never changes a live connection.
+  void _latch_write_msg_more();
+
+  // proxy.config.net.write_msg_more as latched; Never on Unix domain sockets.
+  bool _plain_msg_more = false;
+  // From set_write_more().
+  bool _write_more = false;
+  // The last successful send used MSG_MORE.
+  bool _write_corked_tail = false;
+#ifdef DEBUG
+  // A tail left unsent after a pass or push without write intent.
+  UnsentTailCheck _unsent_tail_check;
+#endif
 
 private:
   virtual void         *_prepareForMigration();

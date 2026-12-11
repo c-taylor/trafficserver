@@ -72,10 +72,11 @@ TEARDOWN_S = 2.0  # cache_hit_fresh counts at transaction teardown, just after t
 MIN_CPUS = 6
 PROBES = ("h1", "h2", "h2_shared")
 # One case per configuration: Transport and the records it sets. Both HTTP/2 water marks on plaintext, the default on TLS, and
-# TLS with records corked by MSG_MORE.
+# each transport corked by MSG_MORE.
 CASES = (
     pytest.param("plain", {}, id="plain"),
     pytest.param("plain", {H2_WATER_MARK: 131072}, id="plain-h2-water-mark-128k"),
+    pytest.param("plain", {"proxy.config.net.write_msg_more": 1}, id="plain-write-msg-more"),
     pytest.param("tls", {}, id="tls"),
     pytest.param("tls", {"proxy.config.ssl.server.write_msg_more": 1}, id="tls-write-msg-more"),
 )

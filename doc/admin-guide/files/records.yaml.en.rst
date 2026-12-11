@@ -5423,6 +5423,12 @@ SSL Termination
    connections it corks do not take the kernel TLS that an OpenSSL system
    configuration (``Options = KTLS``) would otherwise enable.
 
+   Whilst HTTP/2 has more data ready for a stream, the last record of a pass is
+   corked too, and pushed when HTTP/2 stops having more ready: When a stream
+   ends, runs out of data or flow-control window, or is reset. TLS connections
+   that |TS| tunnels blindly follow
+   :ts:cv:`proxy.config.net.write_msg_more`.
+
    ===== ======================================================================
    Value Description
    ===== ======================================================================
@@ -6944,6 +6950,33 @@ Sockets
    :overridable:
 
    Set socket option TCP_NOTSENT_LOWAT to specified value for a connection
+
+.. ts:cv:: CONFIG proxy.config.net.write_msg_more INT 0
+   :reloadable:
+
+   When enabled, |TS| sends every ``sendmsg()`` of a write pass on a plaintext
+   TCP connection except the last with ``MSG_MORE``, so that TCP coalesces
+   them into full segments. A write pass is what |TS| writes to a connection
+   in one go. The last ``sendmsg()`` of a pass pushes the others, unless HTTP/2
+   has more data ready for a stream; Then it is corked too, and pushed when
+   HTTP/2 stops having more ready: When a stream ends, runs out of data or
+   flow-control window, or is reset.
+
+   It applies to every plaintext write, in both directions: Client
+   connections, HTTP/1.1 and HTTP/2 alike, connections to origins, and TLS
+   connections that |TS| tunnels blindly, whose bytes it relays without
+   decrypting. TLS connections that |TS| terminates are governed by
+   :ts:cv:`proxy.config.ssl.server.write_msg_more` instead. Ignored on Unix
+   domain sockets. Linux only: Elsewhere |TS| warns and ignores it.
+
+   ===== ======================================================================
+   Value Description
+   ===== ======================================================================
+   ``0`` Write without ``MSG_MORE`` (default).
+   ``1`` Use ``MSG_MORE`` within a write pass and whilst HTTP/2 has more ready.
+   ===== ======================================================================
+
+   A change applies to new connections.
 
 .. ts:cv:: CONFIG proxy.config.net.poll_timeout INT 10
 

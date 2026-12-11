@@ -28,6 +28,7 @@
 #include "proxy/http2/HTTP2.h"
 #include "proxy/ProxySession.h"
 #include "proxy/http2/Http2ConnectionState.h"
+#include "proxy/http2/Http2FlushPolicy.h"
 #include "proxy/http2/Http2Frame.h"
 
 // Name                       Edata                 Description
@@ -89,12 +90,12 @@ public:
   /////////////////////
   // Methods
 
-  bool    common_free(ProxySession *ssn);
-  void    write_reenable();
-  int64_t xmit(const Http2TxFrame &frame, bool flush = true);
-  void    flush();
-  // A stream has run dry: Flush, or arm the cork timer when enabled.
-  void flush_or_arm_cork();
+  bool common_free(ProxySession *ssn);
+  void write_reenable();
+  // @a more_ready: The stream has more DATA ready, so a threshold flush hands off with more to come rather than pushing.
+  int64_t xmit(const Http2TxFrame &frame, bool flush = true, bool more_ready = false);
+  // Act on http2_classify_flush() for @a event, which is not FRAME_WRITTEN: Hand off, push or arm the cork timer.
+  void flush(Http2FlushEvent event);
 
   int64_t          get_connection_id();
   Ptr<ProxyMutex> &get_mutex();
@@ -184,6 +185,8 @@ protected:
   int    _n_frame_read   = 0;
 
   uint32_t _pending_sending_data_size = 0;
+  // Write intent last given to the net VC.
+  bool _write_more = false;
 
   int64_t read_from_early_data      = 0;
   bool    cur_frame_from_early_data = false;
@@ -204,6 +207,10 @@ protected:
   };
 
 private:
+  struct FlushOps;
+
+  void _set_write_more(bool more, Http2FlushEvent event);
+
   bool _interrupt_reading_frames = false;
 };
 

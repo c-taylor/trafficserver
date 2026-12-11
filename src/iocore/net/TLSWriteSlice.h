@@ -37,18 +37,19 @@ struct TLSCorkSlice {
 };
 
 /// Cork every SSL_write of a pass but the last; Cut a last one over one record so its final record is written alone and
-/// pushes, except on a retry, which must keep its length. @a small_records leaves the write uncorked.
+/// pushes, except on a retry, which must keep its length, or under @a write_more, which corks the last one whole too.
+/// @a small_records leaves the write uncorked.
 constexpr TLSCorkSlice
-tls_cork_slice(int64_t len, int64_t total_written, int64_t towrite, bool is_retry, bool small_records)
+tls_cork_slice(int64_t len, int64_t total_written, int64_t towrite, bool is_retry, bool write_more, bool small_records)
 {
   if (small_records) {
     return {len, false};
   }
   bool ends_pass = total_written + len == towrite;
-  if (ends_pass && !is_retry && len > TLS_MAX_PLAINTEXT) {
+  if (ends_pass && !is_retry && !write_more && len > TLS_MAX_PLAINTEXT) {
     const int64_t tail  = len % TLS_MAX_PLAINTEXT;
     len                -= tail != 0 ? tail : TLS_MAX_PLAINTEXT;
     ends_pass           = false;
   }
-  return {len, !ends_pass};
+  return {len, !ends_pass || write_more};
 }

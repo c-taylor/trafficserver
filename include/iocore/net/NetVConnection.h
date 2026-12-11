@@ -365,6 +365,12 @@ public:
 
   virtual SOCKET get_socket() = 0;
 
+  /// Write intent: true lets the transport hold back the end of a write for more data; false pushes, including held bytes.
+  virtual void
+  set_write_more(bool /* more ATS_UNUSED */)
+  {
+  }
+
   enum class tcp_congestion_control_side { CLIENT_SIDE, SERVER_SIDE };
   /** Set the TCP congestion control algorithm */
   virtual int set_tcp_congestion_control(tcp_congestion_control_side side) = 0;

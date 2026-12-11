@@ -15,6 +15,9 @@
 #  limitations under the License.
 
 from pathlib import Path
+import sys
+
+import pytest
 
 from tools.uranium.services import ATS, ATSFactory, Curl, DNSServer, OriginServer, ServiceFactory, assert_matches_gold
 
@@ -68,11 +71,12 @@ def configure_dns(services: ServiceFactory) -> DNSServer:
     return services.dns("dns", default="127.0.0.1")
 
 
-def configure_ats(ats_factory: ATSFactory, *, _dns: DNSServer, _origin: OriginServer) -> ATS:
+def configure_ats(ats_factory: ATSFactory, *, _dns: DNSServer, _origin: OriginServer, _write_msg_more: int) -> ATS:
     """Configure `foo.com` as a partial blind route to the TLS origin.
 
     :param _dns: Test-local dns configured by the test.
     :param _origin: Test-local origin configured by the test.
+    :param _write_msg_more: proxy.config.net.write_msg_more and proxy.config.ssl.server.write_msg_more.
     :param ats_factory: Factory for isolated Traffic Server instances.
     """
 
@@ -100,6 +104,8 @@ def configure_ats(ats_factory: ATSFactory, *, _dns: DNSServer, _origin: OriginSe
             "proxy.config.ssl.client.verify.server.policy": "PERMISSIVE",
             "proxy.config.dns.nameservers": f"127.0.0.1:{_dns.port}",
             "proxy.config.dns.resolv_conf": "NULL",
+            "proxy.config.net.write_msg_more": _write_msg_more,
+            "proxy.config.ssl.server.write_msg_more": _write_msg_more,
         }
     )
     ats.allow_private_connect()
@@ -110,16 +116,21 @@ def configure_ats(ats_factory: ATSFactory, *, _dns: DNSServer, _origin: OriginSe
     return ats
 
 
-def test_tls_partial_blind_tunnel(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
-    """Partial blind routing forwards TLS and updates only its metrics.
+@pytest.mark.parametrize(
+    "write_msg_more",
+    (0, pytest.param(1, marks=pytest.mark.skipif(not sys.platform.startswith("linux"), reason="MSG_MORE is Linux-only"))),
+)
+def test_tls_partial_blind_tunnel(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, write_msg_more: int) -> None:
+    """Partial blind routing forwards TLS and updates only its metrics, with or without MSG_MORE corking.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
     :param curl: Transport-aware curl command runner.
+    :param write_msg_more: proxy.config.net.write_msg_more and proxy.config.ssl.server.write_msg_more.
     """
     _origin = configure_origin(services)
     _dns = configure_dns(services)
-    _ats = configure_ats(ats_factory, _dns=_dns, _origin=_origin)
+    _ats = configure_ats(ats_factory, _dns=_dns, _origin=_origin, _write_msg_more=write_msg_more)
 
     _origin.start()
     _dns.start()

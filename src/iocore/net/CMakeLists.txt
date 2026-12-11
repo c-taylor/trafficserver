@@ -73,6 +73,7 @@ add_library(
     UnixNetAccept.cc
     UnixNetProcessor.cc
     UnixNetVConnection.cc
+    UnsentTailCheck.cc
     UnixUDPConnection.cc
     UnixUDPNet.cc
     SSLDynlock.cc
@@ -163,6 +164,8 @@ if(BUILD_TESTING)
     unit_tests/test_SSLUtils.cc
     unit_tests/test_TLSWriteSlice.cc
     unit_tests/test_UnixNetVConnectionTimeouts.cc
+    unit_tests/test_UnsentTailCheck.cc
+    unit_tests/test_WriteMore.cc
     unit_tests/test_TLSSNISupport.cc
     unit_tests/test_TLSTunnelSupport.cc
     unit_tests/test_YamlSNIConfig.cc
