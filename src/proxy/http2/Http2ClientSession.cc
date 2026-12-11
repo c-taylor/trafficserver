@@ -218,8 +218,10 @@ Http2ClientSession::main_event_handler(int event, void *edata)
   case VC_EVENT_WRITE_COMPLETE:
     this->connection_state.restart_streams();
     if ((ink_get_hrtime() >= this->_write_buffer_last_flush + HRTIME_MSECONDS(this->_write_time_threshold))) {
-      this->flush();
+      this->flush(Http2FlushEvent::WRITE_TIME);
     }
+    // A stream reset after a hand-off leaves no frame to push a held tail.
+    this->flush(Http2FlushEvent::WRITE_DRAINED);
     retval = 0;
     break;
 
