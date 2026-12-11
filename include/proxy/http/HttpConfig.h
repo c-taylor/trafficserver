@@ -776,6 +776,8 @@ struct OverridableHttpConfigParams {
   MgmtInt plugin_vc_default_buffer_index      = BUFFER_SIZE_INDEX_32K;
   MgmtInt plugin_vc_default_buffer_water_mark = DEFAULT_PLUGIN_VC_BUFFER_WATER_MARK;
 
+  MgmtInt http2_write_time_threshold = 40; ///< Milliseconds an HTTP/2 stream that ran dry may hold its pending frames.
+
   ///////////////////////////////////////////////////////////////////
   // Server header                                                 //
   ///////////////////////////////////////////////////////////////////

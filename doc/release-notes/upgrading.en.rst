@@ -389,6 +389,20 @@ The following :file:`records.yaml` changes have been made:
   per-client limit, those addresses can now also connect when ATS is at the connection limit, and
   they can take ATS past that limit. Review the list before you upgrade.
 
+- :ts:cv:`proxy.config.http2.write_time_threshold` now defaults to ``40``
+  milliseconds, down from ``100``, and its timer now starts when a stream runs
+  out of data with frames pending, rather than when the first frame is left
+  unwritten. The frames of a trickling response therefore wait at most 40
+  milliseconds where they waited at most 100. A :file:`records.yaml` that
+  lists every record, such as a full dump or one converted from a full
+  :file:`records.config`, keeps its value; remove it and restart |TS| for the
+  new default, since a reload does not reset it. Set it to ``0`` to write
+  frames as soon as a stream runs out of data, in the same event loop pass;
+  before, ``0`` waited for the next pass. The record is now overridable, so it
+  can be set per remap rule. With
+  :ts:cv:`proxy.config.http2.stream_priority_enabled` set, a stream that runs
+  out of data is still written at once.
+
 :ts:cv:`proxy.config.net.inactivity_check_frequency` no longer trades load for
 timeout accuracy, and if you raised it you are now paying the accuracy for
 nothing.
