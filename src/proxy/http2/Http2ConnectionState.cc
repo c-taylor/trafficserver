@@ -67,7 +67,7 @@ DbgCtl dbg_ctl_http2_priority{"http2_priority"};
 #define Http2StreamDebug(session, stream_id, fmt, ...) \
   Dbg(dbg_ctl_http2_con, "[%" PRId64 "] [%u] " fmt, session->get_connection_id(), stream_id, ##__VA_ARGS__);
 
-const int buffer_size_index[HTTP2_FRAME_TYPE_MAX] = {
+constexpr int buffer_size_index[HTTP2_FRAME_TYPE_MAX] = {
   BUFFER_SIZE_INDEX_16K, // HTTP2_FRAME_TYPE_DATA
   BUFFER_SIZE_INDEX_16K, // HTTP2_FRAME_TYPE_HEADERS
   -1,                    // HTTP2_FRAME_TYPE_PRIORITY
@@ -79,6 +79,7 @@ const int buffer_size_index[HTTP2_FRAME_TYPE_MAX] = {
   -1,                    // HTTP2_FRAME_TYPE_WINDOW_UPDATE
   BUFFER_SIZE_INDEX_16K, // HTTP2_FRAME_TYPE_CONTINUATION
 };
+static_assert(static_cast<size_t>(BUFFER_SIZE_FOR_INDEX(buffer_size_index[HTTP2_FRAME_TYPE_DATA])) == HTTP2_MAX_DATA_PAYLOAD);
 
 inline unsigned
 read_rcv_buffer(char *buf, size_t bufsize, unsigned &nbytes, const Http2Frame &frame)
@@ -2401,6 +2402,7 @@ Http2ConnectionState::release_stream()
         // then mark the connection as inactive
         session->do_clear_session_active();
         session->set_no_activity_timeout();
+        session->release_drained_write_buffer();
         UnixNetVConnection *vc = static_cast<UnixNetVConnection *>(session->get_netvc());
         if (vc && vc->active_timeout_in == 0) {
           // With heavy traffic, session could be destroyed. Do not touch session after this.
@@ -2707,13 +2709,15 @@ Http2ConnectionState::send_a_data_frame(Http2Stream *stream, size_t &payload_len
   stream->decrement_peer_rwnd(payload_length);
 
   // Create frame
-  Http2StreamDebug(session, stream->get_id(), "Send a DATA frame - peer window con: %5zd stream: %5zd payload: %5zd flags: 0x%x",
-                   _peer_rwnd, stream->get_peer_rwnd(), payload_length, flags);
+  const uint32_t by_reference = stream->write_data_by_reference();
+  Http2StreamDebug(session, stream->get_id(),
+                   "Send a DATA frame - peer window con: %5zd stream: %5zd payload: %5zd flags: 0x%x by_reference: %u", _peer_rwnd,
+                   stream->get_peer_rwnd(), payload_length, flags, by_reference);
 
   // Read before xmit() consumes the payload.
   const bool     more_ready = resp_reader->is_read_avail_more_than(payload_length);
   Http2DataFrame data(stream->get_id(), flags, resp_reader, payload_length);
-  this->session->xmit(data, stream->is_tunneling() || flags & HTTP2_FLAGS_DATA_END_STREAM, more_ready);
+  this->session->xmit(data, stream->is_tunneling() || flags & HTTP2_FLAGS_DATA_END_STREAM, more_ready, by_reference);
   ATS_PROBE6(http2_data_frame_sent, this->session->get_connection_id(), stream->get_id(), payload_length, this->get_peer_rwnd(),
              stream->get_peer_rwnd(), (flags & HTTP2_FLAGS_DATA_END_STREAM) ? 1 : 0);
 

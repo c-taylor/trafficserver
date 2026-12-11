@@ -753,6 +753,14 @@ Http2Stream::write_time_threshold() const
   return static_cast<uint32_t>(std::clamp<MgmtInt>(ms, 0, UINT32_MAX));
 }
 
+uint32_t
+Http2Stream::write_data_by_reference() const
+{
+  // As write_time_threshold(): the transaction's value, or the record's once HttpSM is gone.
+  MgmtInt const mode = _sm != nullptr ? _sm->t_state.txn_conf->http2_write_data_by_reference : Http2::write_data_by_reference;
+  return static_cast<uint32_t>(std::clamp<MgmtInt>(mode, 0, UINT32_MAX));
+}
+
 /* Replace existing event only if the new event is different than the inprogress event */
 Event *
 Http2Stream::send_tracked_event(Event *event, int send_event, VIO *vio)

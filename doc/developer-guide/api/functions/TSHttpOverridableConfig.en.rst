@@ -205,6 +205,7 @@ TSOverridableConfigKey Value                                               Confi
 :enumerator:`TS_CONFIG_HTTP_CACHE_MAX_STALE_AGE_PERCENT`                 :ts:cv:`proxy.config.http.cache.max_stale_age_percent`
 :enumerator:`TS_CONFIG_HTTP_REJECT_HEAD_WITH_CONTENT`                    :ts:cv:`proxy.config.http.reject_head_with_content`
 :enumerator:`TS_CONFIG_HTTP2_WRITE_TIME_THRESHOLD`                       :ts:cv:`proxy.config.http2.write_time_threshold`
+:enumerator:`TS_CONFIG_HTTP2_WRITE_DATA_BY_REFERENCE`                    :ts:cv:`proxy.config.http2.write_data_by_reference`
 ======================================================================== ====================================================================
 
 Examples

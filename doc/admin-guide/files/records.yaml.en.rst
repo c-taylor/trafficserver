@@ -6380,6 +6380,74 @@ HTTP/2 Configuration
    frames. The default value is 0.5 and it measn write operation is going to be
    triggered when half or more of the buffer is occupied.
 
+.. ts:cv:: CONFIG proxy.config.http2.write_data_by_reference INT 0
+   :reloadable:
+   :overridable:
+
+   When ``1``, outgoing DATA payloads, to clients and to origins, reference the
+   response or request body's buffers instead of being copied into the session's
+   write buffer; referenced buffers stay pinned until written. Over TLS, with
+   or without the TLS library's kTLS, the payload is still copied when records
+   are gathered for encryption, into a per-thread buffer of one record.
+
+   Each DATA frame follows its stream's transaction, so the record can be set
+   per remap rule with :ref:`admin-plugins-conf-remap` or by a plugin with
+   :func:`TSHttpTxnConfigIntSet`; a stream to an origin follows the transaction
+   whose request it carries. By reference saves CPU on large bodies but costs a
+   little per request on small ones, so a remap rule can enable it for bulk
+   paths and leave it off for small responses on the same connection. Streams
+   in either mode share the session's pin cap below. Once a session has written
+   a frame by reference, its copied frames go into blocks sized to them, and
+   over TLS the connection keeps gathering short blocks into full records.
+
+   A session pins at most one fragment per DATA frame its write buffer's water
+   mark admits, plus two, and at most four whatever the water mark: the whole
+   frames below :ts:cv:`proxy.config.http2.default_buffer_water_mark`, or the
+   :file:`sni.yaml` override, the frame at it, and the last frame written,
+   which stays pinned until more is written. A larger water mark therefore does
+   not raise the cap beyond four fragments. A fragment counts as the buffer a
+   cache fragment of up to 1.25 times
+   :ts:cv:`proxy.config.cache.target_fragment_size` is read into, at its
+   allocated size, a power of 2 up to 2 MiB. If four blocks of
+   :ts:cv:`proxy.config.http2.write_buffer_block_size` are larger, they are the
+   cap: 6 MiB by default, three 2 MiB fragments. Full DATA frames that each lie
+   within one cache fragment stay within it however streams interleave; a frame
+   that spans two fragments pins both. Beyond it, DATA payloads are copied,
+   counted by :ts:stat:`proxy.process.http2.data_by_reference_fallback`: when
+   frames are tiny, as a reader granting small flow control windows forces,
+   when frames span fragments, or when a fragment is larger than its slot. A
+   DATA frame is referenced whatever its size when the session pins nothing
+   else, except that a payload shorter than
+   :ts:cv:`proxy.config.http2.write_data_by_reference_min_size` is always
+   copied, uncounted. The cap is per session: many connections pin up to their
+   caps each. A session sets its cap as it starts and logs it under the
+   ``http2_cs`` debug tag.
+   :ts:stat:`proxy.process.http2.data_by_reference_pinned_bytes` reports the
+   bytes pinned.
+
+   ===== ======================================================================
+   Value Description
+   ===== ======================================================================
+   ``0`` Copy DATA payloads into the write buffer (default).
+   ``1`` Append DATA payloads by reference.
+   ===== ======================================================================
+
+.. ts:cv:: CONFIG proxy.config.http2.write_data_by_reference_min_size INT 16384
+   :reloadable:
+   :units: bytes
+
+   The shortest DATA payload that
+   :ts:cv:`proxy.config.http2.write_data_by_reference` appends by reference;
+   shorter payloads are copied, uncounted. The default is one TLS record and
+   one HTTP/2 DATA frame at the default ``SETTINGS_MAX_FRAME_SIZE``, so only
+   full frames go by reference and a body's last, partial frame is copied.
+   Values below 4096, one memory page, are likely to cost more than they save:
+   referencing a frame costs ~0.2 to 0.5 microseconds in pin and block work,
+   while the copy it removes is small, and over TLS the payload is copied again
+   for encryption. From ``1024`` to ``16384``: the largest DATA frame |TS|
+   sends is 16 KiB, whatever the peer's ``SETTINGS_MAX_FRAME_SIZE``, so a
+   larger minimum would copy every frame.
+
 .. ts:cv:: CONFIG proxy.config.http2.write_time_threshold INT 40
    :reloadable:
    :overridable:
