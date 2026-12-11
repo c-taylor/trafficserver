@@ -6262,6 +6262,42 @@ HTTP/2 Configuration
    frames. The default value is 0.5 and it measn write operation is going to be
    triggered when half or more of the buffer is occupied.
 
+.. ts:cv:: CONFIG proxy.config.http2.write_data_by_reference INT 0
+   :reloadable:
+
+   When ``1``, outgoing DATA payloads, to clients and to origins, reference the
+   response or request body's buffers instead of being copied into the session's
+   write buffer; Referenced buffers stay pinned until written. Over TLS, with
+   or without the TLS library's kTLS, the payload is still copied when records
+   are gathered for encryption, into a per-thread buffer of one record.
+
+   A session pins at most one fragment per DATA frame its write buffer's water
+   mark admits, plus two: The whole frames below
+   :ts:cv:`proxy.config.http2.default_buffer_water_mark`, or the
+   :file:`sni.yaml` override, the frame at it, and the last frame written,
+   which stays pinned until more is written. A fragment counts as the buffer a
+   cache fragment of up to 1.25 times
+   :ts:cv:`proxy.config.cache.target_fragment_size` is read into, at its
+   allocated size, a power of 2 up to 2 MiB. If four blocks of
+   :ts:cv:`proxy.config.http2.write_buffer_block_size` are larger, they are the
+   cap: 6 MiB by default, three 2 MiB fragments. Full DATA frames that each lie
+   within one cache fragment stay within it however streams interleave; A frame
+   that spans two fragments pins both. Beyond it, DATA payloads are copied,
+   counted by :ts:stat:`proxy.process.http2.data_by_reference_fallback`: When
+   frames are tiny, as a reader granting small flow control windows forces,
+   when frames span fragments, or when a fragment is larger than its slot. A
+   DATA frame is referenced whatever its size when
+   the session pins nothing else. A session sets its cap as it starts.
+   :ts:stat:`proxy.process.http2.data_by_reference_pinned_bytes` reports the
+   bytes pinned.
+
+   ===== ======================================================================
+   Value Description
+   ===== ======================================================================
+   ``0`` Copy DATA payloads into the write buffer (default).
+   ``1`` Append DATA payloads by reference.
+   ===== ======================================================================
+
 .. ts:cv:: CONFIG proxy.config.http2.write_time_threshold INT 100
    :reloadable:
    :units: milliseconds

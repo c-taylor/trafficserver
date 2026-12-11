@@ -59,6 +59,8 @@ const size_t HTTP2_PING_LEN               = 8;
 const size_t HTTP2_GOAWAY_LEN             = 8;
 const size_t HTTP2_WINDOW_UPDATE_LEN      = 4;
 const size_t HTTP2_SETTINGS_PARAMETER_LEN = 6;
+// The largest DATA payload sent in one frame, whatever the peer's SETTINGS_MAX_FRAME_SIZE.
+const size_t HTTP2_MAX_DATA_PAYLOAD = 16384;
 
 // SETTINGS initial values. NOTE: These should not be modified
 // unless the protocol changes! Do not change this thinking you
@@ -111,6 +113,8 @@ struct Http2StatsBlock {
   Metrics::Counter::AtomicType *max_concurrent_streams_exceeded_in;
   Metrics::Counter::AtomicType *max_concurrent_streams_exceeded_out;
   Metrics::Counter::AtomicType *max_active_streams_exceeded_in;
+  Metrics::Counter::AtomicType *data_by_reference_sessions;
+  Metrics::Counter::AtomicType *data_by_reference_fallback;
   Metrics::Counter::AtomicType *data_frames_in;
   Metrics::Counter::AtomicType *headers_frames_in;
   Metrics::Counter::AtomicType *priority_frames_in;
@@ -464,7 +468,13 @@ public:
   static float    write_size_threshold;
   static uint32_t cork_enabled;
   static uint32_t cork_timeout;
+  static uint32_t write_data_by_reference;
+  // proxy.config.cache.target_fragment_size, which sizes the by-reference pin cap.
+  static uint32_t cache_target_fragment_size;
   static uint32_t buffer_water_mark;
 
   static void init();
+
+  // The calling thread's share of proxy.process.http2.data_by_reference_pinned_bytes.
+  static Metrics::Gauge::AtomicType *by_reference_pinned_gauge();
 };

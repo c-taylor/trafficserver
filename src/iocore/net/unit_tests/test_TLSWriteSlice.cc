@@ -28,8 +28,64 @@
 
 namespace
 {
-constexpr int64_t MAX = TLS_MAX_PLAINTEXT;
+constexpr int64_t MAX    = TLS_MAX_PLAINTEXT;
+constexpr int64_t GATHER = SSL_MAX_TLS_RECORD_SIZE; // sizeof(gather_buf) in SSLNetVConnection::load_buffer_and_write()
+
+// Slicing before frame-block coalescing: Gather only when the whole slice fits the gather buffer.
+TLSWriteSlice
+base_slice(int64_t block_avail, int64_t want)
+{
+  if (block_avail < want && want <= GATHER) {
+    return {want, true};
+  }
+  return {want > block_avail ? block_avail : want, false};
+}
+
+constexpr int64_t SIZES[] = {1, 9, 100, 4096, GATHER - 1, GATHER, MAX, MAX + 1, 4 * MAX, 64 * MAX};
 } // namespace
+
+TEST_CASE("TLS write slicing", "[tls_write_slice]")
+{
+  for (int64_t block : SIZES) {
+    for (int64_t want : SIZES) {
+      // Without frame-block coalescing (HTTP/1.1, tunnels, HTTP/2 copying DATA), slicing is unchanged.
+      CHECK(tls_write_slice(block, want, GATHER, false) == base_slice(block, want));
+      // A WANT_WRITE retry passes the failed length back with the reader unmoved: Same length, same buffer.
+      for (bool coalesce : {false, true}) {
+        const TLSWriteSlice first = tls_write_slice(block, want, GATHER, coalesce);
+        CHECK(tls_write_slice(block, first.len, GATHER, coalesce) == first);
+        // The first by-reference frame turns coalescing on, possibly between a WANT_WRITE and its retry.
+        CHECK(tls_write_slice(block, first.len, GATHER, !coalesce) == first);
+      }
+    }
+  }
+
+  constexpr int64_t HEADER = 9; // HTTP2_FRAME_HEADER_LEN
+  // HTTP/2 by reference: A frame header is gathered with its payload into one record.
+  CHECK(tls_write_slice(HEADER, 64 * MAX, GATHER, true) == TLSWriteSlice{GATHER, true});
+  CHECK(tls_write_slice(HEADER, 64 * MAX, GATHER, false) == TLSWriteSlice{HEADER, false});
+  // A block of the gather size or more is written in place either way.
+  CHECK(tls_write_slice(GATHER, 64 * MAX, GATHER, true) == TLSWriteSlice{GATHER, false});
+  CHECK(tls_write_slice(4 * MAX, MAX, GATHER, true) == TLSWriteSlice{MAX, false});
+}
+
+TEST_CASE("TLS write slicing under corking", "[tls_write_slice][tls_cork_slice]")
+{
+  // A WANT_WRITE retry passes the corked length back with the reader unmoved: Same slice, same buffer, same length.
+  for (int64_t block : SIZES) {
+    for (int64_t want : SIZES) {
+      for (bool coalesce : {false, true}) {
+        for (bool more : {false, true}) {
+          const TLSWriteSlice first = tls_write_slice(block, want, GATHER, coalesce);
+          const TLSCorkSlice  cork  = tls_cork_slice(first.len, 0, first.len, false, more, false);
+          const TLSWriteSlice redo  = tls_write_slice(block, cork.len, GATHER, coalesce);
+          CHECK(redo == TLSWriteSlice{cork.len, first.gather});
+          CHECK(tls_cork_slice(redo.len, 0, first.len, true, more, false).len == cork.len);
+        }
+      }
+    }
+  }
+}
 
 TEST_CASE("TLS cork slicing", "[tls_cork_slice]")
 {

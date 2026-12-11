@@ -72,6 +72,9 @@ Configuration
   unchanged, but a value outside the range is no longer accepted.
 * :file:`ip_allow.yaml` ships default outbound rules denying ``CONNECT`` tunnels
   to unspecified, loopback, private, link-local and IPv4-mapped IPv6 destinations.
+* Added :ts:cv:`proxy.config.http2.write_data_by_reference` to append HTTP/2
+  DATA payloads by reference to the body's buffers rather than copying them into
+  the session's write buffer. Disabled by default.
 * :file:`ip_allow.yaml` denies inbound ``CONNECT`` from every client address
   except ``127.0.0.1`` and ``::1`` by default. See
   :ref:`allowing CONNECT from client networks <ip-allow-forward-proxy-connect>`.
@@ -96,6 +99,9 @@ Metrics
 * Added :ts:stat:`proxy.process.net.inactivity_cop_fired`.
 * Added :ts:stat:`proxy.process.net.inactivity_cop_pass_time_us`.
 * Added :ts:stat:`proxy.process.net.inactivity_cop_pass_max_us`.
+* Added :ts:stat:`proxy.process.http2.data_by_reference_sessions`,
+  :ts:stat:`proxy.process.http2.data_by_reference_fallback` and
+  :ts:stat:`proxy.process.http2.data_by_reference_pinned_bytes`.
 
 Performance
 -----------

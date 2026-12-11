@@ -96,11 +96,15 @@ public:
   int64_t xmit(const Http2TxFrame &frame, bool flush = true, bool more_ready = false);
   // Act on http2_classify_flush() for @a event, which is not FRAME_WRITTEN: Hand off, push or arm the cork timer.
   void flush(Http2FlushEvent event);
+  // Drop a drained write buffer's blocks and release every pin; Once dropped, an inactive session's header arena too.
+  void release_drained_write_buffer();
 
   int64_t          get_connection_id();
   Ptr<ProxyMutex> &get_mutex();
   NetVConnection  *get_netvc();
   void             do_clear_session_active();
+  // Release pins on source data whose last frame the write buffer's reader has consumed.
+  void release_written_pins();
 
   ////////////////////
   // Accessors
@@ -154,6 +158,11 @@ protected:
 
   bool _should_do_something_else();
 
+  // Write @a frame by reference, or copy it if the source data it would pin takes other pins over the pin cap.
+  int64_t _write_by_reference(const Http2TxFrame &frame);
+  // Set the by-reference pin cap from the current records and the write buffer's water mark, at session start.
+  void _start_pin_cap();
+
   ////////
   // Variables
   SessionHandler session_handler = nullptr;
@@ -164,6 +173,16 @@ protected:
   VIO            *write_vio            = nullptr;
   MIOBuffer      *write_buffer         = nullptr;
   IOBufferReader *_write_buffer_reader = nullptr;
+  // Frame headers for by-reference DATA payloads.
+  Http2FrameHeaderArena _header_arena{static_cast<int64_t>(HTTP2_HEADER_BUFFER_SIZE_INDEX)};
+  // The net VC was asked to coalesce frame blocks.
+  bool _coalescing_frame_blocks = false;
+  // Source data that by-reference DATA in the write buffer pins.
+  Http2PinLedger _pin_ledger;
+  // Bytes of source data _pin_ledger may hold.
+  int64_t _pin_cap = 0;
+  // A DATA payload was written by reference.
+  bool _wrote_by_reference = false;
 
   Http2FrameHeader current_hdr              = {0, 0, 0, 0};
   uint32_t         _write_size_threshold    = 0;

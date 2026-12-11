@@ -67,7 +67,7 @@ DbgCtl dbg_ctl_http2_priority{"http2_priority"};
 #define Http2StreamDebug(session, stream_id, fmt, ...) \
   Dbg(dbg_ctl_http2_con, "[%" PRId64 "] [%u] " fmt, session->get_connection_id(), stream_id, ##__VA_ARGS__);
 
-const int buffer_size_index[HTTP2_FRAME_TYPE_MAX] = {
+constexpr int buffer_size_index[HTTP2_FRAME_TYPE_MAX] = {
   BUFFER_SIZE_INDEX_16K, // HTTP2_FRAME_TYPE_DATA
   BUFFER_SIZE_INDEX_16K, // HTTP2_FRAME_TYPE_HEADERS
   -1,                    // HTTP2_FRAME_TYPE_PRIORITY
@@ -79,6 +79,7 @@ const int buffer_size_index[HTTP2_FRAME_TYPE_MAX] = {
   -1,                    // HTTP2_FRAME_TYPE_WINDOW_UPDATE
   BUFFER_SIZE_INDEX_16K, // HTTP2_FRAME_TYPE_CONTINUATION
 };
+static_assert(static_cast<size_t>(BUFFER_SIZE_FOR_INDEX(buffer_size_index[HTTP2_FRAME_TYPE_DATA])) == HTTP2_MAX_DATA_PAYLOAD);
 
 inline unsigned
 read_rcv_buffer(char *buf, size_t bufsize, unsigned &nbytes, const Http2Frame &frame)
@@ -2400,6 +2401,7 @@ Http2ConnectionState::release_stream()
         // then mark the connection as inactive
         session->do_clear_session_active();
         session->set_no_activity_timeout();
+        session->release_drained_write_buffer();
         UnixNetVConnection *vc = static_cast<UnixNetVConnection *>(session->get_netvc());
         if (vc && vc->active_timeout_in == 0) {
           // With heavy traffic, session could be destroyed. Do not touch session after this.

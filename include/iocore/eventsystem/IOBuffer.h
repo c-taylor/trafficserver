@@ -1085,6 +1085,28 @@ public:
   */
   int64_t write_avail();
 
+  /// Drop a full write block, so the next write starts a new one, and reset the readers; Return whether there was one to drop.
+  /// Nothing is dropped whilst any reader has data left.
+  bool
+  release_full_writer()
+  {
+    if (_writer == nullptr || _writer->write_avail() > 0) {
+      return false;
+    }
+    for (auto &reader : readers) {
+      if (reader.allocated() && reader.read_avail() > 0) {
+        return false;
+      }
+    }
+    _writer = nullptr;
+    for (auto &reader : readers) {
+      if (reader.allocated()) {
+        reader.reset();
+      }
+    }
+    return true;
+  }
+
   /**
     Returns the default data block size for this buffer.
 

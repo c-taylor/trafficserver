@@ -335,6 +335,12 @@ public:
   /** Attempt to push any changed options down */
   virtual void apply_options() = 0;
 
+  /// Gather short write blocks with what follows into full TLS records; For HTTP/2 frames written by reference.
+  virtual void
+  set_coalesce_frame_blocks(bool /* on ATS_UNUSED */)
+  {
+  }
+
   //
   // Private
   //
