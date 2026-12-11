@@ -209,6 +209,7 @@ TSOverridableConfigKey Value                                               Confi
 :enumerator:`TS_CONFIG_CACHE_READ_WHILE_WRITER_MAX_RETRIES`              :ts:cv:`proxy.config.cache.read_while_writer.max_retries`
 :enumerator:`TS_CONFIG_CACHE_READ_WHILE_WRITER_RETRY_DELAY`              :ts:cv:`proxy.config.cache.read_while_writer_retry.delay`
 :enumerator:`TS_CONFIG_HTTP2_WRITE_TIME_THRESHOLD`                       :ts:cv:`proxy.config.http2.write_time_threshold`
+:enumerator:`TS_CONFIG_HTTP2_WRITE_DATA_BY_REFERENCE`                    :ts:cv:`proxy.config.http2.write_data_by_reference`
 ======================================================================== ====================================================================
 
 Examples
