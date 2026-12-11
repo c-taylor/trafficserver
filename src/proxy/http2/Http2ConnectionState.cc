@@ -1778,7 +1778,7 @@ Http2ConnectionState::main_event_handler(int event, void *edata)
       if (this->_fini_write_waits < FINI_WRITE_WAIT_MAX) {
         ++this->_fini_write_waits;
         Http2ConDebug(session, "waiting for queued frames to be written before closing (%d)", this->_fini_write_waits);
-        this->session->flush();
+        this->session->flush(Http2FlushEvent::CLOSING);
         fini_event =
           this_ethread()->schedule_in_local(static_cast<Continuation *>(this), HRTIME_MSECONDS(1), HTTP2_SESSION_EVENT_FINI);
         break;
@@ -1813,7 +1813,7 @@ Http2ConnectionState::main_event_handler(int event, void *edata)
     // The cork timer fired.
     REMEMBER(event, this->recursion);
     SCOPED_MUTEX_LOCK(lock, this->mutex, this_ethread());
-    this->session->flush();
+    this->session->flush(Http2FlushEvent::CORK_EXPIRED);
   } break;
 
   case HTTP2_SESSION_EVENT_ERROR: {
@@ -2548,7 +2548,7 @@ Http2ConnectionState::_flush_or_hold(Http2Stream *stream)
   if (session->pending_sending_data_size() > 0) {
     Http2StreamDebug(session, stream->get_id(), "Ran dry with frames pending: Hold up to %u ms", hold_ms);
   }
-  session->flush_or_hold(hold_ms);
+  session->flush(Http2FlushEvent::STREAM_DRY, hold_ms);
 }
 
 void
@@ -2556,14 +2556,15 @@ Http2ConnectionState::send_data_frames_depends_on_priority()
 {
   Http2DependencyTree::Node *node = dependency_tree->top();
 
-  // Nothing left to send: no stream owns what is pending, so the record's value applies.
+  // No stream to send: a stream deactivated at high water leaves its hand-off queued, so this is not a dry stream. No stream
+  // owns what is pending, so the record's value applies.
   if (node == nullptr) {
-    this->session->flush_or_hold(Http2::write_time_threshold);
+    this->session->flush(Http2FlushEvent::PRIORITY_IDLE, Http2::write_time_threshold);
     return;
   }
   // No connection window: the peer needs the pending data before it sends WINDOW_UPDATE.
   if (_peer_rwnd <= 0) {
-    this->session->flush();
+    this->session->flush(Http2FlushEvent::NO_WINDOW);
     return;
   }
 
@@ -2595,7 +2596,7 @@ Http2ConnectionState::send_data_frames_depends_on_priority()
   }
   case Http2SendDataFrameResult::NO_PAYLOAD:
     // A dry stream is written at once on this path; the cork timer applies to send_data_frames().
-    this->session->flush();
+    this->session->flush(Http2FlushEvent::PRIORITY_DRY);
     dependency_tree->deactivate(node, len);
     break;
   default:
@@ -2645,7 +2646,7 @@ Http2ConnectionState::send_a_data_frame(Http2Stream *stream, size_t &payload_len
       }
       ATS_PROBE5(http2_send_window_blocked, this->session->get_connection_id(), stream->get_id(), this->get_peer_rwnd(),
                  stream->get_peer_rwnd(), resp_reader->read_avail());
-      this->session->flush();
+      this->session->flush(Http2FlushEvent::NO_WINDOW);
       return Http2SendDataFrameResult::NO_WINDOW;
     }
 
@@ -2675,7 +2676,8 @@ Http2ConnectionState::send_a_data_frame(Http2Stream *stream, size_t &payload_len
     Http2StreamDebug(this->session, stream->get_id(), "Not write avail, payload_length=%zu", payload_length);
     ATS_PROBE4(http2_write_buffer_blocked, this->session->get_connection_id(), stream->get_id(), payload_length,
                this->get_peer_rwnd());
-    this->session->flush();
+    // Hand-off with more to come: the stream is retried once the buffer drains.
+    this->session->flush(Http2FlushEvent::HIGH_WATER);
     return Http2SendDataFrameResult::NOT_WRITE_AVAIL;
   }
 
@@ -2707,8 +2709,10 @@ Http2ConnectionState::send_a_data_frame(Http2Stream *stream, size_t &payload_len
   Http2StreamDebug(session, stream->get_id(), "Send a DATA frame - peer window con: %5zd stream: %5zd payload: %5zd flags: 0x%x",
                    _peer_rwnd, stream->get_peer_rwnd(), payload_length, flags);
 
+  // Read before xmit() consumes the payload.
+  const bool     more_ready = resp_reader->is_read_avail_more_than(payload_length);
   Http2DataFrame data(stream->get_id(), flags, resp_reader, payload_length);
-  this->session->xmit(data, stream->is_tunneling() || flags & HTTP2_FLAGS_DATA_END_STREAM);
+  this->session->xmit(data, stream->is_tunneling() || flags & HTTP2_FLAGS_DATA_END_STREAM, more_ready);
   ATS_PROBE6(http2_data_frame_sent, this->session->get_connection_id(), stream->get_id(), payload_length, this->get_peer_rwnd(),
              stream->get_peer_rwnd(), (flags & HTTP2_FLAGS_DATA_END_STREAM) ? 1 : 0);
 
@@ -2777,7 +2781,7 @@ Http2ConnectionState::send_data_frames(Http2Stream *stream)
   if (result == Http2SendDataFrameResult::NO_PAYLOAD || (result == Http2SendDataFrameResult::NO_ERROR && !more_data)) {
     // Without window the peer needs the pending data before it sends WINDOW_UPDATE.
     if (this->get_peer_rwnd() <= 0 || stream->get_peer_rwnd() <= 0) {
-      this->session->flush();
+      this->session->flush(Http2FlushEvent::NO_WINDOW);
     } else {
       this->_flush_or_hold(stream);
     }
