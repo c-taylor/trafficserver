@@ -842,10 +842,10 @@ SSLNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf
       write_block = reader->start();
     }
 
-    // Cork all but the pass's last record. A negotiated RFC 6066 max_fragment_length makes the last SSL_write several
-    // records, all pushed.
-    if (_tcp_more_enabled) {
-      const TLSCorkSlice cork = tls_cork_slice(l, total_written, towrite, is_retry, small_records);
+    // Cork all but the pass's last record, and that too under write intent. A negotiated RFC 6066 max_fragment_length makes
+    // the last SSL_write several records, all pushed.
+    if (this->_cork_mode() == CorkMode::PLAIN) {
+      const TLSCorkSlice cork = tls_cork_slice(l, total_written, towrite, is_retry, _write_more, small_records);
       l                       = cork.len;
       _tcp_more               = cork.more;
     }
@@ -860,7 +860,8 @@ SSLNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf
     if (num_really_written > 0) {
       total_written += num_really_written;
       reader->consume(num_really_written);
-      corked_tail = _tcp_more;
+      corked_tail        = _tcp_more;
+      _write_corked_tail = _tcp_more;
     }
 
     Dbg(dbg_ctl_ssl, "try_to_write=%" PRId64 " written=%" PRId64 " total_written=%" PRId64, try_to_write, num_really_written,
@@ -871,10 +872,11 @@ SSLNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf
   // Handshake and close_notify writes outside a pass must not be corked.
   _tcp_more = false;
   // A pass cut short after a corked write, as by SSL_ERROR_WANT_READ, would leave its tail to TCP's probe timer; after
-  // SSL_ERROR_WANT_WRITE, data in flight and its ACK push it.
-  if (corked_tail && num_really_written <= 0 && err != SSL_ERROR_WANT_WRITE) {
+  // SSL_ERROR_WANT_WRITE, data in flight and its ACK push it. Under write intent the push waits for set_write_more(false).
+  if (corked_tail && !_write_more && num_really_written <= 0 && err != SSL_ERROR_WANT_WRITE) {
     const int push_err = push_corked_tail(this->get_socket());
     Dbg(dbg_ctl_net_write_more, "push tail of a cut-short pass fd=%d err=%d", this->get_socket(), -push_err);
+    _write_corked_tail = false;
   }
 
   if (total_written > 0) {
@@ -931,6 +933,16 @@ SSLNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf
   ATS_PROBE5(net_ssl_write, this->get_fd(), total_written, write.vio.ndone + total_written, num_really_written,
              static_cast<int>(err));
   return num_really_written;
+}
+
+UnixNetVConnection::CorkMode
+SSLNetVConnection::_cork_mode()
+{
+  // A blind tunnel writes plaintext sendmsg() calls, as a TCP connection does.
+  if (this->attributes == HttpProxyPort::TRANSPORT_BLIND_TUNNEL) {
+    return super::_cork_mode();
+  }
+  return this->_tcp_more_enabled ? CorkMode::PLAIN : CorkMode::NONE;
 }
 
 SSLNetVConnection::SSLNetVConnection()
