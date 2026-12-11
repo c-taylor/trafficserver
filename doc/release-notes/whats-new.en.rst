@@ -56,6 +56,10 @@ Configuration
   ``60`` by default.
 * :ts:cv:`proxy.config.http2.default_buffer_water_mark` now defaults to ``32768``
   and no longer accepts values below ``1024``.
+* :ts:cv:`proxy.config.http2.write_time_threshold` now holds the HTTP/2 frames
+  left when a stream runs out of data, for ``40`` milliseconds by default, down
+  from ``100``. It is now overridable, so a remap rule can set ``0`` for streams
+  that need each write sent at once. See :ref:`upgrading`.
 * :ts:cv:`proxy.config.http.header_field_max_size` and
   :ts:cv:`proxy.config.hostdb.round_robin_max_count` are now range checked, at
   ``0`` to ``65535`` and ``1`` to ``1024`` respectively. Their defaults are

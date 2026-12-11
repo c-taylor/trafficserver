@@ -1213,6 +1213,8 @@ HttpConfig::startup()
   HttpEstablishStaticConfigLongLong(c.oride.plugin_vc_default_buffer_water_mark,
                                     "proxy.config.plugin.vc.default_buffer_water_mark");
 
+  HttpEstablishStaticConfigLongLong(c.oride.http2_write_time_threshold, "proxy.config.http2.write_time_threshold");
+
   HttpEstablishStaticConfigLongLong(c.max_post_size, "proxy.config.http.max_post_size");
   HttpEstablishStaticConfigLongLong(c.max_payload_iobuf_index, "proxy.config.payload.io.max_buffer_index");
   HttpEstablishStaticConfigLongLong(c.max_msg_iobuf_index, "proxy.config.msg.io.max_buffer_index");
@@ -1590,6 +1592,8 @@ HttpConfig::reconfigure()
 
   params->oride.plugin_vc_default_buffer_index      = m_master.oride.plugin_vc_default_buffer_index;
   params->oride.plugin_vc_default_buffer_water_mark = m_master.oride.plugin_vc_default_buffer_water_mark;
+
+  params->oride.http2_write_time_threshold = m_master.oride.http2_write_time_threshold;
 
   params->cache_try_compat_key_read = m_master.cache_try_compat_key_read;
 
