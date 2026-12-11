@@ -258,6 +258,7 @@
   X(HTTP_BYPASS_PARENT,                             bypass_parent,                              "proxy.config.http.bypass_parent",                                INT,    GENERIC) \
   X(HTTP_REJECT_HEAD_WITH_CONTENT,                  reject_head_with_content,                   "proxy.config.http.reject_head_with_content",                     INT,    GENERIC) \
   X(SSL_CLIENT_CA_RPK_FILENAME,                     ssl_client_ca_rpk_filename,                 "proxy.config.ssl.client.CA.rpk.filename",                        STRING, NONE) \
-  X(HTTP2_WRITE_TIME_THRESHOLD,                     http2_write_time_threshold,                 "proxy.config.http2.write_time_threshold",                        INT,    GENERIC)
+  X(HTTP2_WRITE_TIME_THRESHOLD,                     http2_write_time_threshold,                 "proxy.config.http2.write_time_threshold",                        INT,    GENERIC) \
+  X(HTTP2_WRITE_DATA_BY_REFERENCE,                  http2_write_data_by_reference,              "proxy.config.http2.write_data_by_reference",                     INT,    GENERIC)
 
 // clang-format on

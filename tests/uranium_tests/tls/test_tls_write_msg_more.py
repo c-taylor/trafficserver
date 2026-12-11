@@ -51,7 +51,8 @@ HOST = "cork.example"
 MAX_PLAINTEXT = 16384  # SSL3_RT_MAX_PLAIN_LENGTH
 DYNAMIC_THRESHOLD = 1000000  # SSL_DEF_TLS_RECORD_BYTE_THRESHOLD: dynamic sizing writes packet-sized records below it.
 LARGE = DYNAMIC_THRESHOLD + 4 * MAX_PLAINTEXT + 123  # Full records past the dynamic threshold, ending in a short one.
-SMALL = 100  # One record.
+SMALL = 100  # One record; one DATA frame under the by-reference minimum payload.
+MIN_PAYLOAD = r"by-reference pin cap=\d+ .* min_payload=\d+"
 PACKET_RECORD = 1300  # SSL_DEF_TLS_RECORD_SIZE: a max_record_size up to it gives packet-sized records.
 SLOW = 4 * 1024 * 1024  # Read slowly through a small receive buffer, so writes hit WANT_WRITE.
 SNDBUF = 65536  # proxy.config.net.sock_send_buffer_size_in: no send buffer autotuning to absorb the slow response
@@ -92,10 +93,22 @@ def metric(ats: ATS, name: str) -> int:
     return int(result.stdout.split()[-1])
 
 
-@pytest.mark.parametrize(("write_msg_more", "max_record_size"), ((1, -1), (1, 0), (1, 4096), (0, 0)))
-@pytest.mark.parametrize("protocol", ("--http1.1", "--http2"))
+MSG_MORE_CASES = ((1, -1), (1, 0), (1, 4096), (0, 0))  # (write_msg_more, max_record_size)
+# proxy.config.http2.write_data_by_reference matters to HTTP/2 only.
+TRANSFER_CASES = [("--http1.1", *case, 0) for case in MSG_MORE_CASES] + [
+    ("--http2", *case, ref) for ref in (0, 1) for case in MSG_MORE_CASES
+]
+
+
+@pytest.mark.parametrize(("protocol", "write_msg_more", "max_record_size", "by_reference"), TRANSFER_CASES)
 def test_tls_write_msg_more(
-    ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, protocol: str, write_msg_more: int, max_record_size: int
+    ats_factory: ATSFactory,
+    services: ServiceFactory,
+    curl: Curl,
+    protocol: str,
+    write_msg_more: int,
+    max_record_size: int,
+    by_reference: int,
 ) -> None:
     """Multi-record, single-record and slowly read responses arrive intact, from origin and then from cache.
 
@@ -107,6 +120,7 @@ def test_tls_write_msg_more(
     :param protocol: curl protocol flag.
     :param write_msg_more: proxy.config.ssl.server.write_msg_more.
     :param max_record_size: proxy.config.ssl.max_record_size.
+    :param by_reference: proxy.config.http2.write_data_by_reference.
     """
     objects = {"/large": LARGE, "/small": SMALL, "/slow": SLOW}
     origin = configure_origin(services, objects, HOST)
@@ -117,7 +131,8 @@ def test_tls_write_msg_more(
             RECORD: write_msg_more,
             "proxy.config.net.sock_send_buffer_size_in": SNDBUF,
             "proxy.config.ssl.max_record_size": max_record_size,
-            **debug_records("v_ssl|net_write_more"),
+            "proxy.config.http2.write_data_by_reference": by_reference,
+            **debug_records("v_ssl|net_write_more|http2_cs"),
         },
     )
     origin.start()
@@ -160,6 +175,13 @@ def test_tls_write_msg_more(
             ]
             assert not resized, resized[:5]
     assert len(debug_lines(ats, CORK_BIO)) == (connections if write_msg_more else 0)
+    expected = 0
+    if protocol == "--http2" and by_reference:
+        # A body under the by-reference minimum payload, which each session logs, is copied: its two sessions do not count.
+        minimum = int(re.search(r"min_payload=(\d+)", wait_for_debug_lines(ats, MIN_PAYLOAD, 1)[-1]).group(1))
+        expected = sum(2 for length in objects.values() if length >= minimum)
+    sessions = metric(ats, "proxy.process.http2.data_by_reference_sessions")
+    assert sessions == expected, f"{sessions} by-reference sessions, expected {expected} of {connections}"
 
 
 @pytest.mark.parametrize("protocol", ("--http1.1", "--http2"))
