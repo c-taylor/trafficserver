@@ -172,6 +172,7 @@ Enumeration Members
 .. enumerator:: TS_CONFIG_HTTP_BYPASS_PARENT
 .. enumerator:: TS_CONFIG_HTTP_REJECT_HEAD_WITH_CONTENT
 .. enumerator:: TS_CONFIG_HTTP2_WRITE_TIME_THRESHOLD
+.. enumerator:: TS_CONFIG_HTTP2_WRITE_DATA_BY_REFERENCE
 
 
 Description
