@@ -24,6 +24,7 @@
 #pragma once
 
 #include "tscore/ink_defs.h"
+#include "tscore/ink_hrtime.h"
 #include "tscore/ink_memory.h"
 #include "proxy/http2/HPACK.h"
 #include "proxy/hdrs/MIME.h"
@@ -393,6 +394,13 @@ static inline uint32_t
 http2_max_header_blocks_length(uint32_t max_header_list_size)
 {
   return max_header_list_size > UINT32_MAX / 2 ? UINT32_MAX : max_header_list_size * 2;
+}
+
+// Whether arming the flush timer for @a deadline replaces the armed one: never later.
+constexpr bool
+http2_flush_deadline_replaces(bool armed, ink_hrtime armed_deadline, ink_hrtime deadline)
+{
+  return !armed || deadline < armed_deadline;
 }
 
 Http2ErrorCode http2_decode_header_blocks(HTTPHdr *, const uint8_t *, const uint32_t, uint32_t *, HpackHandle &, bool, uint32_t,
