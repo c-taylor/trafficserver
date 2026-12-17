@@ -346,6 +346,81 @@ TEST_CASE("CONTINUATION header_blocks_length overflow guard", "[HTTP2]")
   }
 }
 
+TEST_CASE("INITIAL_WINDOW_SIZE change stream window overflow", "[HTTP2]")
+{
+  constexpr int64_t max     = HTTP2_MAX_WINDOW_SIZE;
+  constexpr int64_t initial = HTTP2_INITIAL_WINDOW_SIZE;
+
+  SECTION("raising the initial window to the maximum is allowed")
+  {
+    CHECK_FALSE(http2_initial_window_change_would_overflow(initial, max - initial));
+  }
+
+  SECTION("one past the maximum overflows")
+  {
+    CHECK(http2_initial_window_change_would_overflow(initial, max - initial + 1));
+    CHECK(http2_initial_window_change_would_overflow(max, 1));
+  }
+
+  SECTION("a negative window is raised")
+  {
+    CHECK_FALSE(http2_initial_window_change_would_overflow(-initial, max));
+    CHECK_FALSE(http2_initial_window_change_would_overflow(-max, max));
+  }
+
+  SECTION("a large window is lowered")
+  {
+    CHECK_FALSE(http2_initial_window_change_would_overflow(max, -1));
+    CHECK_FALSE(http2_initial_window_change_would_overflow(max, -initial));
+  }
+
+  SECTION("the full-range change, 0 to 2^31-1 and back")
+  {
+    CHECK_FALSE(http2_initial_window_change_would_overflow(0, max));
+    CHECK(http2_initial_window_change_would_overflow(1, max));
+    CHECK_FALSE(http2_initial_window_change_would_overflow(max, -max));
+  }
+
+  SECTION("a window raised by WINDOW_UPDATE plus a larger initial size")
+  {
+    CHECK(http2_initial_window_change_would_overflow(max, max - initial));
+    CHECK(http2_initial_window_change_would_overflow(max - initial, initial + 1));
+    CHECK_FALSE(http2_initial_window_change_would_overflow(max - initial, initial));
+  }
+}
+
+TEST_CASE("A flow-control window reopens on rising from <= 0 to > 0", "[HTTP2]")
+{
+  constexpr int64_t max     = HTTP2_MAX_WINDOW_SIZE;
+  constexpr int64_t initial = HTTP2_INITIAL_WINDOW_SIZE;
+
+  SECTION("an empty window raised past 0 reopens")
+  {
+    CHECK(http2_window_reopened(0, 1));
+    CHECK(http2_window_reopened(0, max));
+  }
+
+  SECTION("a negative window raised past 0 reopens")
+  {
+    CHECK(http2_window_reopened(-initial, 1));
+    CHECK(http2_window_reopened(-max, max));
+  }
+
+  SECTION("a window left <= 0 does not reopen")
+  {
+    CHECK_FALSE(http2_window_reopened(0, 0));
+    CHECK_FALSE(http2_window_reopened(-initial, -1));
+    CHECK_FALSE(http2_window_reopened(-initial, 0));
+  }
+
+  SECTION("an open window does not reopen")
+  {
+    CHECK_FALSE(http2_window_reopened(1, 2));
+    CHECK_FALSE(http2_window_reopened(initial, max));
+    CHECK_FALSE(http2_window_reopened(1, 0));
+  }
+}
+
 TEST_CASE("The header blocks limit is double the header list size", "[HTTP2]")
 {
   CHECK(http2_max_header_blocks_length(0) == 0);
