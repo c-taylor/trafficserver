@@ -138,6 +138,7 @@ Http2ClientSession::new_connection(NetVConnection *new_vc, MIOBuffer *iobuf, IOB
 
   this->_write_buffer_reader  = this->write_buffer->alloc_reader();
   this->_write_size_threshold = index_to_buffer_size(Http2::write_buffer_block_size_index) * Http2::write_size_threshold;
+  this->_start_pin_cap();
 
   this->_handle_if_ssl(new_vc);
 
@@ -216,12 +217,14 @@ Http2ClientSession::main_event_handler(int event, void *edata)
 
   case VC_EVENT_WRITE_READY:
   case VC_EVENT_WRITE_COMPLETE:
+    this->release_written_pins();
     this->connection_state.restart_streams();
     if ((ink_get_hrtime() >= this->_write_buffer_last_flush + HRTIME_MSECONDS(this->_write_time_threshold))) {
       this->flush(Http2FlushEvent::WRITE_TIME);
     }
     // A stream reset after a hand-off leaves no frame to push a held tail.
     this->flush(Http2FlushEvent::WRITE_DRAINED);
+    this->release_drained_write_buffer();
     retval = 0;
     break;
 

@@ -136,6 +136,9 @@ Http2CommonSession::common_free(ProxySession *ssn)
   this->read_buffer = nullptr;
   free_MIOBuffer(this->write_buffer);
   this->write_buffer = nullptr;
+  this->_pin_ledger.reset();
+  // Http2ServerSession's allocator does not run destructors.
+  this->_header_arena.clear();
   return true;
 }
 
@@ -206,9 +209,27 @@ struct Http2CommonSession::FlushOps {
 };
 
 int64_t
-Http2CommonSession::xmit(const Http2TxFrame &frame, bool flush, bool more_ready)
+Http2CommonSession::xmit(const Http2TxFrame &frame, bool flush, bool more_ready, uint32_t data_by_reference)
 {
-  int64_t len                       = frame.write_to(this->write_buffer);
+  // The stream's transaction decides, per DATA frame.
+  const bool by_reference = data_by_reference != 0;
+  int64_t    len          = 0;
+  if (by_reference) {
+    len = this->_write_by_reference(frame);
+  } else if (this->_coalescing_frame_blocks) {
+    // After a clone the writer has no space: start a block sized to the frame, not one of the buffer's default size.
+    len = frame.write_sized(this->write_buffer, this->_header_arena);
+  } else {
+    len = frame.write_to(this->write_buffer);
+  }
+  this->_pin_ledger.appended(len);
+  if (by_reference && !this->_coalescing_frame_blocks) {
+    // Under userspace TLS, each 9-byte frame header is gathered with its payload into one record; stays on for the VC's life.
+    if (NetVConnection *netvc = this->get_netvc(); netvc != nullptr) {
+      netvc->set_coalesce_frame_blocks(true);
+      this->_coalescing_frame_blocks = true;
+    }
+  }
   this->_pending_sending_data_size += len;
   // Flush if we already use half of the buffer to avoid adding a new block to the chain.
   // A frame size can be 16MB at maximum so blocks can be added, but that's fine.
@@ -216,6 +237,63 @@ Http2CommonSession::xmit(const Http2TxFrame &frame, bool flush, bool more_ready)
   FlushOps ops{*this};
   http2_flush(ops, Http2FlushEvent::FRAME_WRITTEN, flush, more_ready);
 
+  return len;
+}
+
+void
+Http2CommonSession::release_written_pins()
+{
+  this->_release_written();
+  this->_pin_ledger.publish();
+}
+
+void
+Http2CommonSession::_release_written()
+{
+  if (this->_pin_ledger.size() > 0 && this->write_vio != nullptr) {
+    // The VC adds to ndone exactly what it consumes from the write buffer's reader.
+    this->_pin_ledger.release(static_cast<int64_t>(this->_pin_ledger.appended()) - this->write_vio->ndone);
+  }
+}
+
+void
+Http2CommonSession::_start_pin_cap()
+{
+  const int64_t target = Http2::cache_target_fragment_size;
+  // The cache writes fragments up to 1.25 times its target whole.
+  const int64_t fragment = http2_buffer_allocation(target + target / 4);
+  const int64_t block    = http2_buffer_allocation(Http2::write_buffer_block_size);
+  const int64_t water    = this->write_buffer->water_mark;
+  const int64_t slots    = http2_pin_slots(water, HTTP2_FRAME_HEADER_LEN + HTTP2_MAX_DATA_PAYLOAD);
+  this->_pin_cap         = http2_pin_cap(fragment, block, slots);
+  Http2SsnDebug("by-reference pin cap=%" PRId64 " fragment_allocation=%" PRId64 " target_fragment_size=%u block_allocation=%" PRId64
+                " write_buffer_block_size=%u slots=%" PRId64 " water_mark=%" PRId64 " min_payload=%" PRId64,
+                this->_pin_cap, fragment, Http2::cache_target_fragment_size, block, Http2::write_buffer_block_size, slots, water,
+                static_cast<int64_t>(Http2::write_data_by_reference_min_size));
+}
+
+int64_t
+Http2CommonSession::_write_by_reference(const Http2TxFrame &frame)
+{
+  this->_release_written();
+  int64_t len = 0;
+  if (!http2_payload_by_reference(frame, Http2::write_data_by_reference_min_size)) {
+    len = frame.write_sized(this->write_buffer, this->_header_arena);
+  } else if (const Http2PayloadData payload = frame.payload_data();
+             this->_pin_ledger.admit(payload, frame.length(), this->_pin_cap, Http2::by_reference_pinned_gauge()) !=
+             Http2PinAdmission::BY_REFERENCE) {
+    Metrics::Counter::increment(http2_rsb.data_by_reference_fallback);
+    len = frame.write_sized(this->write_buffer, this->_header_arena);
+  } else {
+    if (!this->_wrote_by_reference && payload.begin() != payload.end()) {
+      this->_wrote_by_reference = true;
+      Metrics::Counter::increment(http2_rsb.data_by_reference_sessions);
+      Http2SsnDebug("DATA by reference");
+    }
+    len = frame.write_by_reference(this->write_buffer, this->_header_arena);
+  }
+  // One gauge update for this pass's releases and this frame's charge, which on small responses often cancel.
+  this->_pin_ledger.publish();
   return len;
 }
 
@@ -257,6 +335,19 @@ int64_t
 Http2CommonSession::unsent_bytes() const
 {
   return this->_write_buffer_reader != nullptr ? this->_write_buffer_reader->read_avail() : 0;
+}
+
+void
+Http2CommonSession::release_drained_write_buffer()
+{
+  if (this->_pending_sending_data_size > 0 || !http2_release_drained(this->write_buffer, this->_write_buffer_reader)) {
+    return;
+  }
+  // The readers no longer reference any block, so data ending at the consumed point is free too.
+  this->_pin_ledger.release_all();
+  if (!this->get_proxy_session()->is_active()) {
+    this->_header_arena.clear();
+  }
 }
 
 int
