@@ -29,9 +29,11 @@
    SSL Configurations
  ****************************************************************************/
 
+#include "BIO_fastopen.h"
 #include "P_SSLCertLookup.h"
 #include "P_SSLClientUtils.h"
 #include "P_SSLConfig.h"
+#include "P_SSLNetVConnection.h"
 #include "P_SSLUtils.h"
 #include "P_TLSKeyLogger.h"
 #include "SSLRPKUtils.h"
@@ -81,6 +83,7 @@ init_ssl_ctx_func  SSLConfigParams::init_ssl_ctx_cb                  = nullptr;
 load_ssl_file_func SSLConfigParams::load_ssl_file_cb                 = nullptr;
 swoc::IPRangeSet  *SSLConfigParams::proxy_protocol_ip_addrs          = nullptr;
 bool               SSLConfigParams::ssl_ktls_enabled                 = false;
+std::atomic<bool>  SSLConfigParams::ssl_write_msg_more{false};
 
 const uint32_t EARLY_DATA_DEFAULT_SIZE                         = 16384;
 uint32_t       SSLConfigParams::server_max_early_data          = 0;
@@ -95,6 +98,55 @@ namespace
 DbgCtl dbg_ctl_ssl_load{"ssl_load"};
 DbgCtl dbg_ctl_ssl_config_updateCTX{"ssl_config_updateCTX"};
 DbgCtl dbg_ctl_ssl_client_ctx{"ssl_client_ctx"};
+DbgCtl dbg_ctl_net_write_more{"net_write_more"};
+
+constexpr char WRITE_MSG_MORE[] = "proxy.config.ssl.server.write_msg_more";
+
+// Store @a value as new connections apply it; return why a set value is ignored or has no effect, or nullptr.
+const char *
+apply_write_msg_more(RecInt value)
+{
+  bool        write_msg_more = value != 0;
+  const char *ignored        = nullptr;
+#if !defined(MSG_MORE) || !defined(TCP_CORK)
+  if (write_msg_more) {
+    ignored        = "proxy.config.ssl.server.write_msg_more is set but MSG_MORE is not available; ignoring";
+    write_msg_more = false;
+  }
+#endif
+  if (write_msg_more && !BIO_fastopen_more_flag_supported()) {
+    ignored        = "proxy.config.ssl.server.write_msg_more is set but the TLS library lacks BIO ex-data; ignoring";
+    write_msg_more = false;
+  }
+#ifdef SSL_OP_ENABLE_KTLS
+  // Library kTLS needs the library's own socket BIO.
+  if (write_msg_more && SSLConfigParams::ssl_ktls_enabled) {
+    ignored        = "proxy.config.ssl.server.write_msg_more is ignored while proxy.config.ssl.ktls.enabled is set";
+    write_msg_more = false;
+  }
+#endif
+  // Packet-sized records are never corked; dynamic sizing (-1) corks past its byte threshold, so this is a small max_record_size.
+  if (write_msg_more && tls_small_records(SSLConfigParams::ssl_maxrecord, SSL_DEF_TLS_RECORD_BYTE_THRESHOLD)) {
+    static const std::string small_records = std::string(WRITE_MSG_MORE) +
+                                             " has no effect while proxy.config.ssl.max_record_size is between 1 and " +
+                                             std::to_string(SSL_DEF_TLS_RECORD_SIZE);
+    ignored = small_records.c_str();
+  }
+  // One store, which net threads read as connections start.
+  SSLConfigParams::ssl_write_msg_more.store(write_msg_more, std::memory_order_relaxed);
+  Dbg(dbg_ctl_net_write_more, "proxy.config.ssl.server.write_msg_more=%d for new connections", write_msg_more);
+  return ignored;
+}
+
+// A live change reaches new connections without a full SSL reload; the update pass holds the records lock.
+int
+write_msg_more_updated(const char *, RecDataT, RecData data, void *)
+{
+  if (const char *ignored = apply_write_msg_more(data.rec_int); ignored != nullptr) {
+    Warning("%s", ignored);
+  }
+  return REC_ERR_OKAY;
+}
 
 } // end anonymous namespace
 
@@ -648,6 +700,10 @@ SSLConfigParams::initialize(ConfigContext ctx)
   }
 #endif
 
+  if (const char *ignored = apply_write_msg_more(RecGetRecordInt(WRITE_MSG_MORE).value_or(0)); ignored != nullptr) {
+    CfgLoadLog(ctx, DL_Warning, "%s", ignored);
+  }
+
   ssl_allow_client_renegotiation = RecGetRecordInt("proxy.config.ssl.allow_client_renegotiation").value_or(0);
 
   ssl_misc_max_iobuffer_size_index = RecGetRecordInt("proxy.config.ssl.misc.io.max_buffer_index").value_or(0);
@@ -701,6 +757,7 @@ SSLConfig::commit_config_id()
 void
 SSLConfig::startup()
 {
+  RecRegisterConfigUpdateCb(WRITE_MSG_MORE, write_msg_more_updated, nullptr);
   reconfigure();
 }
 
