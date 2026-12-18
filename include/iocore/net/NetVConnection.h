@@ -341,6 +341,13 @@ public:
   {
   }
 
+  /// Writes hand the write buffer's blocks to sendmsg() as iovecs, with no userspace copy.
+  virtual bool
+  sends_iovecs_directly() const
+  {
+    return false;
+  }
+
   //
   // Private
   //

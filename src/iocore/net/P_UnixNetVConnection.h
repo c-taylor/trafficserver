@@ -264,6 +264,11 @@ public:
   int  set_tcp_congestion_control(tcp_congestion_control_side side) override;
   void apply_options() override;
   void set_write_more(bool more) override;
+  bool
+  sends_iovecs_directly() const override
+  {
+    return true;
+  }
 
   // set_context() should be called before calling this member function.
   void mark_as_tunnel_endpoint() override;

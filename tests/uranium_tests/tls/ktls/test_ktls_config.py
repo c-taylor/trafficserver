@@ -297,7 +297,7 @@ def test_ktls_library_enable_reload(
     procedural_context: ProceduralContext, ats_factory: ATSFactory, services: ServiceFactory, curl: Curl
 ) -> None:
     """Under OpenSSL kTLS belongs to the library: enabling it live logs "TLS library", and a new connection's socket then
-    carries software kTLS transmit.
+    carries software kTLS transmit. Its writes still go through the library, so write_data_by_reference 2 copies DATA.
 
     :param procedural_context: Runtime that locates traffic_server.
     :param ats_factory: Proxy factory.
@@ -310,7 +310,12 @@ def test_ktls_library_enable_reload(
     if not libssl_has_ktls(procedural_context.runtime.ats_bin / "traffic_server"):
         pytest.skip(f"cannot confirm that traffic_server's {ats_factory.tls_library()!r} libssl was built with kTLS")
     # A system openssl.cnf can turn kTLS on for every SSL_CTX.
-    ats = start_ats(ats_factory, services, {"proxy.config.ssl.ktls.enabled": 0}, {"OPENSSL_CONF": os.devnull})
+    ats = start_ats(
+        ats_factory,
+        services,
+        {"proxy.config.ssl.ktls.enabled": 0, "proxy.config.http2.write_data_by_reference": 2},
+        {"OPENSSL_CONF": os.devnull},
+    )
     before = keep_alive(ats)
     try:
         port = get(before, "/small")
@@ -324,5 +329,7 @@ def test_ktls_library_enable_reload(
         assert library_tx(ats, port) == [1]
         if ss_sees_ulp():
             assert tx_conf(ats.https_port) == ["sw"]
+        fetch(ats, curl, "/large")
     finally:
         after.close()
+    assert metric(ats, "proxy.process.http2.data_by_reference_sessions") == 0

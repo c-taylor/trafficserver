@@ -211,9 +211,12 @@ struct Http2CommonSession::FlushOps {
 int64_t
 Http2CommonSession::xmit(const Http2TxFrame &frame, bool flush, bool more_ready, uint32_t data_by_reference)
 {
-  // The stream's transaction decides, per DATA frame.
-  const bool by_reference = data_by_reference != 0;
-  int64_t    len          = 0;
+  NetVConnection *netvc = this->get_netvc();
+  // The stream's transaction decides per DATA frame; mode 2 asks the transport each time, so a kTLS switch applies to later frames.
+  const auto mode = static_cast<Http2DataByReference>(data_by_reference);
+  const bool by_reference =
+    http2_data_by_reference(mode, mode == Http2DataByReference::DIRECT && netvc != nullptr && netvc->sends_iovecs_directly());
+  int64_t len = 0;
   if (by_reference) {
     len = this->_write_by_reference(frame);
   } else if (this->_coalescing_frame_blocks) {
@@ -223,12 +226,10 @@ Http2CommonSession::xmit(const Http2TxFrame &frame, bool flush, bool more_ready,
     len = frame.write_to(this->write_buffer);
   }
   this->_pin_ledger.appended(len);
-  if (by_reference && !this->_coalescing_frame_blocks) {
-    // Under userspace TLS, each 9-byte frame header is gathered with its payload into one record; stays on for the VC's life.
-    if (NetVConnection *netvc = this->get_netvc(); netvc != nullptr) {
-      netvc->set_coalesce_frame_blocks(true);
-      this->_coalescing_frame_blocks = true;
-    }
+  if (by_reference && !this->_coalescing_frame_blocks && netvc != nullptr) {
+    // Userspace TLS gathers each 9-byte frame header with its payload into one record; unused under kTLS; kept for the VC's life.
+    netvc->set_coalesce_frame_blocks(true);
+    this->_coalescing_frame_blocks = true;
   }
   this->_pending_sending_data_size += len;
   // Flush if we already use half of the buffer to avoid adding a new block to the chain.
