@@ -403,6 +403,16 @@ The following :file:`records.yaml` changes have been made:
   :ts:cv:`proxy.config.http2.stream_priority_enabled` set, a stream that runs
   out of data is still written at once.
 
+- :ts:cv:`proxy.config.ssl.ktls.enabled` now takes effect on BoringSSL builds
+  for Linux, which earlier releases ignored with an error: ``1`` moves the
+  transmit side of eligible TLS 1.3 connections to the kernel after the
+  handshake. If a BoringSSL deployment sets it to ``1``, review its
+  documentation before you upgrade, or set it to ``0``. Builds configured with
+  ``-DENABLE_ATS_KTLS=OFF``, and TLS libraries without kernel TLS, still ignore
+  it with an error. The setting is also reloadable now and applies to new
+  connections; under OpenSSL a reload sets or clears ``SSL_OP_ENABLE_KTLS`` on
+  the TLS contexts it builds, where a restart was needed before.
+
 :ts:cv:`proxy.config.net.inactivity_check_frequency` no longer trades load for
 timeout accuracy, and if you raised it you are now paying the accuracy for
 nothing.

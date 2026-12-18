@@ -30,6 +30,7 @@
 #include "ts/ats_probe.h"
 #include "P_SSLNextProtocolSet.h"
 #include "P_SSLConfig.h"
+#include "ktls/KTLS.h"
 #include "P_SSLClientUtils.h"
 #include "P_SSLNetVConnection.h"
 #include "P_UnixNetProcessor.h"
@@ -210,6 +211,12 @@ SSLNetVConnection::_ssl_read_from_net(int64_t &ret)
   int64_t            bytes_read = 0;
   ssl_error_t        sslErr     = SSL_ERROR_NONE;
 
+  // A forced kTLS close found after bytes were already delivered errors on the next read.
+  if (this->_ktls.must_close) {
+    ret = errno = EPIPE;
+    return SSL_READ_ERROR;
+  }
+
   int64_t toread = buf.writer()->write_avail();
   ink_release_assert(toread > 0);
   if (toread > s->vio.ntodo()) {
@@ -232,6 +239,12 @@ SSLNetVConnection::_ssl_read_from_net(int64_t &ret)
     sslErr = this->_ssl_read_buffer(current_block, amount_to_read, nread);
 
     Dbg(dbg_ctl_ssl, "nread=%" PRId64, nread);
+    if (this->_ktls.must_close) {
+      // Forced kTLS close: an error with nothing more sent, and no error_ssl count.
+      event = SSL_READ_ERROR;
+      ret = errno = EPIPE;
+      break;
+    }
 
     switch (sslErr) {
     case SSL_ERROR_NONE:
@@ -310,6 +323,10 @@ SSLNetVConnection::_ssl_read_from_net(int64_t &ret)
     event = (s->vio.ntodo() <= 0) ? SSL_READ_COMPLETE : SSL_READ_READY;
     if (sslErr == SSL_ERROR_NONE && s->vio.ntodo() > 0) {
       // We stopped with data on the wire (to avoid overbuffering).  Make sure we are triggered
+      this->read.triggered = 1;
+    }
+    if (this->_ktls.must_close) {
+      // Read again so the forced close errors without waiting for more client bytes.
       this->read.triggered = 1;
     }
   } else { // if( bytes_read > 0 )
@@ -779,6 +796,23 @@ SSLNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf
     return this->super::load_buffer_and_write(towrite, buf, total_written, needs);
   }
 
+  if (this->_ktls.state == ktls::ConnState::State::PENDING_FLUSH) {
+    this->_ktls_try_enable_tx();
+    if (this->_ktls.state == ktls::ConnState::State::PENDING_FLUSH) {
+      if (ktls::write_ready(this->get_socket())) {
+        // Not blocked by the socket, so no EPOLLOUT edge follows: run this write again from the ready list.
+        this->write.triggered = 1;
+        this->nh->run_queue.write_ready_list.in_or_enqueue(this);
+      } else {
+        needs |= EVENTIO_WRITE;
+      }
+      return -EAGAIN;
+    }
+  }
+  if (this->_ktls.state == ktls::ConnState::State::TX) {
+    return this->_ktls_load_buffer_and_write(towrite, buf, total_written, needs);
+  }
+
   Dbg(dbg_ctl_ssl, "towrite=%" PRId64, towrite);
 
   // SSL_write retries (WANT_WRITE/READ) must reuse the same address; thread_local gives the
@@ -935,12 +969,62 @@ SSLNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf
   return num_really_written;
 }
 
+void
+SSLNetVConnection::_ktls_try_enable_tx()
+{
+  ktls::SwitchInput in;
+  in.inbound = this->get_context() == NET_VCONNECTION_IN;
+  in.tunnel  = HttpProxyPort::TRANSPORT_BLIND_TUNNEL == this->attributes || this->get_tunnel_type() != SNIRoutingType::NONE;
+#if TS_USE_QMUX
+  in.tunnel = in.tunnel || this->_qmux_connection != nullptr;
+#endif
+  in.redo_write = this->redoWriteSize;
+  if (ktls::try_enable_tx(this->ssl, this->get_socket(), in, this->_ktls).on) {
+    // The corking BIO is gone with BoringSSL's wbio.
+    this->_tcp_more_enabled = false;
+    this->_tcp_more         = false;
+  }
+}
+
+int64_t
+SSLNetVConnection::_ktls_load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf, int64_t &total_written, int &needs)
+{
+  ktls::reconcile(this->_ktls);
+  if (ktls::writes_refused(this->_ktls)) {
+    return -EPIPE;
+  }
+  int64_t r = this->super::load_buffer_and_write(towrite, buf, total_written, needs);
+  if (total_written > 0) {
+    this->sslLastWriteTime   = ink_get_hrtime();
+    this->sslTotalBytesSent += total_written;
+  }
+  if (r == -EBADMSG) {
+    // The kernel's TLS state is dead.
+    this->_ktls.must_close = true;
+  }
+  return r;
+}
+
+void
+SSLNetVConnection::_send_close_notify()
+{
+  if (this->_ktls.state == ktls::ConnState::State::TX) {
+    ktls::send_close_notify(this->get_socket(), this->_ktls);
+  } else {
+    SSL_shutdown(ssl);
+  }
+}
+
 UnixNetVConnection::CorkMode
 SSLNetVConnection::_cork_mode()
 {
   // A blind tunnel writes plaintext sendmsg() calls, as a TCP connection does.
   if (this->attributes == HttpProxyPort::TRANSPORT_BLIND_TUNNEL) {
     return super::_cork_mode();
+  }
+  // Plaintext MSG_MORE would leave kTLS records open with nothing to close them.
+  if (this->_ktls.state == ktls::ConnState::State::TX) {
+    return CorkMode::NONE;
   }
   return this->_tcp_more_enabled ? CorkMode::PLAIN : CorkMode::NONE;
 }
@@ -999,7 +1083,11 @@ SSLNetVConnection::do_io_close(int lerrno)
       if (x < 0) {
         do_shutdown = (errno == EAGAIN || errno == EWOULDBLOCK);
       }
-      if (do_shutdown) {
+      if (do_shutdown && this->_ktls.state == ktls::ConnState::State::TX) {
+        // BoringSSL's shutdown is quiet once TX is in the kernel.
+        ktls::send_close_notify(this->get_socket(), this->_ktls);
+        SSL_set_shutdown(ssl, SSL_RECEIVED_SHUTDOWN | SSL_SENT_SHUTDOWN);
+      } else if (do_shutdown) {
         // Send the close-notify
         int ret = SSL_shutdown(ssl);
         Dbg(dbg_ctl_ssl_shutdown, "SSL_shutdown %s", (ret) ? "success" : "failed");
@@ -1036,7 +1124,7 @@ SSLNetVConnection::do_io_shutdown(ShutdownHowTo_t howto)
     f.shutdown      |= NetEvent::SHUTDOWN_READ;
     break;
   case IO_SHUTDOWN_WRITE:
-    SSL_shutdown(ssl);
+    this->_send_close_notify();
     write.enabled = 0;
     write.vio.buffer.clear();
     write.vio.nbytes  = 0;
@@ -1044,7 +1132,7 @@ SSLNetVConnection::do_io_shutdown(ShutdownHowTo_t howto)
     f.shutdown       |= NetEvent::SHUTDOWN_WRITE;
     break;
   case IO_SHUTDOWN_READWRITE:
-    SSL_shutdown(ssl);
+    this->_send_close_notify();
     read.enabled  = 0;
     write.enabled = 0;
     read.vio.buffer.clear();
@@ -1120,7 +1208,11 @@ SSLNetVConnection::clear()
   sslClientRenegotiationAbort = false;
   _tcp_more_enabled           = false;
   _tcp_more                   = false;
-  hookOpRequested             = SslVConnOp::SSL_HOOK_OP_DEFAULT;
+  if (_ktls.state == ktls::ConnState::State::TX) {
+    Metrics::Gauge::decrement(ktls::stats.tx_active);
+  }
+  _ktls           = {};
+  hookOpRequested = SslVConnOp::SSL_HOOK_OP_DEFAULT;
 
   free_handshake_buffers();
   super::clear();
@@ -1132,10 +1224,17 @@ SSLNetVConnection::free_thread(EThread *t)
 
   // close socket fd
   if (con.sock.is_ok()) {
-    release_inbound_connection_tracking();
-    Metrics::Gauge::decrement(net_rsb.connections_currently_open);
-    if (is_client_exempt()) {
-      Metrics::Gauge::decrement(net_rsb.per_client_connections_exempt_currently_open);
+    if (this->_ktls.state == ktls::ConnState::State::TX &&
+        ktls::drain_and_close(con.sock.get_fd(), this->_ktls, ktls::HeldCounts{_inbound_tracking(), is_client_exempt()})) {
+      // The close drainer owns the socket now, and gives back its place in the connection counts when it closes it.
+      _forget_inbound_tracking();
+      con.sock = UnixSocket{NO_FD};
+    } else {
+      release_inbound_connection_tracking();
+      Metrics::Gauge::decrement(net_rsb.connections_currently_open);
+      if (is_client_exempt()) {
+        Metrics::Gauge::decrement(net_rsb.per_client_connections_exempt_currently_open);
+      }
     }
   }
   con.close();
@@ -1573,6 +1672,12 @@ SSLNetVConnection::sslServerHandShakeEvent(int &err)
     }
 
     sslHandshakeStatus = SSLHandshakeStatus::SSL_HANDSHAKE_DONE;
+#ifdef SSL_OP_ENABLE_KTLS
+    // OpenSSL has installed the server's application write keys, so the BIO reports whether the library runs kTLS.
+    static DbgCtl dbg_ctl_ssl_ktls{"ssl.ktls"};
+    Dbg(dbg_ctl_ssl_ktls, "library kTLS tx=%d peer_port=%u", BIO_get_ktls_send(SSL_get_wbio(this->ssl)) ? 1 : 0,
+        ats_ip_port_host_order(this->get_remote_addr()));
+#endif
 
     if (this->get_tls_handshake_begin_time()) {
       this->_record_tls_handshake_end_time();
@@ -1636,6 +1741,7 @@ SSLNetVConnection::sslServerHandShakeEvent(int &err)
       }
     }
 #endif
+    this->_ktls_try_enable_tx();
     return EVENT_DONE;
 
   case SSL_ERROR_WANT_CONNECT:
@@ -2593,6 +2699,7 @@ ssl_error_t
 SSLNetVConnection::_ssl_write_buffer(const void *buf, int64_t nbytes, int64_t &nwritten)
 {
   nwritten = 0;
+  ink_assert(_ktls.state != ktls::ConnState::State::TX);
 
   if (unlikely(nbytes == 0)) {
     return SSL_ERROR_NONE;
@@ -2742,6 +2849,9 @@ SSLNetVConnection::_ssl_read_buffer(void *buf, int64_t nbytes, int64_t &nread)
 #endif
 
   int ret = SSL_read(ssl, buf, static_cast<int>(nbytes));
+  if (_ktls.state == ktls::ConnState::State::TX) {
+    ktls::reconcile(this->_ktls);
+  }
   if (ret > 0) {
     nread = ret;
     return SSL_ERROR_NONE;

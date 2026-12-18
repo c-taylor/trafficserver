@@ -5388,20 +5388,109 @@ SSL Termination
    This feature is disabled by default.
 
 .. ts:cv:: CONFIG proxy.config.ssl.ktls.enabled INT 0
+   :reloadable:
 
-   Enables the use of Kernel TLS. This configuration requires OpenSSL v3.0 and
-   above, and it must have been compiled with support for Kernel TLS.
+   Enables the use of Kernel TLS on inbound connections. With OpenSSL v3.0 and
+   above built with Kernel TLS support, the library runs it. With BoringSSL on
+   Linux, |TS| moves the transmit side of TLS 1.3 connections to the kernel
+   after the handshake; receive stays in BoringSSL. That needs a BoringSSL with
+   ``bssl::SSL_get_traffic_secrets`` and a build that was not configured with
+   ``-DENABLE_ATS_KTLS=OFF``. With any other TLS library the setting is ignored
+   with an error.
+
+   Under BoringSSL, |TS| probes the kernel only once this setting enables kernel
+   TLS, at start-up or by a reload, and again each time it does so after being
+   off; until then the ``proxy.process.ssl.ktls.cap`` gauges read ``0``, and
+   ``proxy.process.ssl.ktls.cap.probed`` tells that apart from a failed probe.
+   If the kernel has no ``tls`` module, or accepts no cipher of
+   :ts:cv:`proxy.config.ssl.ktls.ciphers`, |TS| logs the probed capabilities and
+   every connection stays on BoringSSL.
+
+   Under BoringSSL a connection moves to kernel TLS only when all of these hold;
+   otherwise it stays on BoringSSL and the matching
+   ``proxy.process.ssl.ktls.fallback_*`` counter counts it:
+
+   * TLS 1.3, on an inbound connection that is not a blind, SNI-routed or QMUX
+     tunnel;
+   * the handshake is complete and no early data was accepted;
+   * the cipher suite is in :ts:cv:`proxy.config.ssl.ktls.ciphers` and the
+     kernel supports it;
+   * :ts:cv:`proxy.config.ssl.max_record_size` is ``0``;
+   * no TLS write is waiting to be retried. No counter counts this one.
+
+   Once a connection has moved, BoringSSL must send nothing more on it: a peer
+   KeyUpdate that requests an update, or anything else BoringSSL would write,
+   such as an alert, closes the connection with nothing sent, counted in
+   ``proxy.process.ssl.ktls.close_forced``. |TS| sends close_notify itself, as a
+   kernel control record.
+
+   Whenever kernel TLS is enabled, at start-up or by a reload, |TS| warns if
+   :ts:cv:`proxy.config.ssl.max_record_size` is not ``0``, or if
+   :ts:cv:`proxy.config.ssl.ktls.ciphers` names no usable suite.
+
+   A change applies to new connections; existing connections keep the mode they
+   started with, so disabling does not take kTLS off connections already
+   switched. |TS| logs ``kTLS for new connections:`` with the new mode. Under
+   OpenSSL a reload sets or clears ``SSL_OP_ENABLE_KTLS`` on the TLS contexts it
+   builds.
 
    ===== ======================================================================
    Value Description
    ===== ======================================================================
    ``0`` Disables the use of Kernel TLS.
-   ``1`` Enables the use of Kernel TLS..
+   ``1`` Enables the use of Kernel TLS.
    ===== ======================================================================
 
    This setting applies to inbound connections only. Kernel TLS is always
    disabled on outbound (origin) connections, including when an OpenSSL system
    configuration sets ``Options = KTLS``.
+
+.. ts:cv:: CONFIG proxy.config.ssl.ktls.ciphers STRING TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384
+
+   TLS 1.3 cipher suites, by IANA name and separated by ``:`` or ``,``, whose
+   connections |TS| moves to kernel TLS under BoringSSL.
+   ``TLS_CHACHA20_POLY1305_SHA256`` is also accepted. Unknown names are ignored
+   with a warning.
+
+.. ts:cv:: CONFIG proxy.config.ssl.ktls.test_fault INT 0
+
+   For tests only, and only in Debug builds: make the switch to kernel TLS fail
+   at ``1`` ``TCP_ULP``, ``2`` ``TLS_TX`` or ``3`` the pre-switch flush, which
+   then blocks on every attempt. ``4`` blocks the flush once, so the switch
+   succeeds on the next write. ``5`` and ``6`` make ``TCP_ULP`` fail with
+   ``ENOENT`` (module unavailable) and ``ENOTCONN``. ``0`` (default) injects
+   nothing.
+
+.. ts:cv:: CONFIG proxy.config.ssl.ktls.close_drain_timeout INT 1000
+   :reloadable:
+   :units: milliseconds
+
+   With BoringSSL kernel TLS, ``close()`` frees records the kernel has accepted
+   but not yet handed to TCP, which it cannot do while TCP's send buffer is
+   full, nor for a moment after an acknowledgement makes room. |TS| therefore
+   holds a closed connection's socket while TCP has bytes that are not yet
+   acknowledged, or while close_notify is still pending; once TCP's queue is
+   empty, ``close()`` hands TCP whatever the kernel still holds. |TS| closes
+   the socket as soon as TCP has had everything acknowledged, once the peer has
+   reset the connection, or after this timeout, counted in
+   ``proxy.process.ssl.ktls.close_drain_timeout_unsent`` or
+   ``proxy.process.ssl.ktls.close_drain_timeout_unacked``. A socket whose bytes
+   have all been acknowledged closes at once.
+   ``proxy.process.ssl.ktls.close_drain_held`` shows how many it holds. A held
+   socket that makes no progress is checked less often, down to every 100 ms.
+
+   A held socket still counts in ``proxy.process.net.connections_currently_open``,
+   and so against :ts:cv:`proxy.config.net.connections_throttle`, and against
+   its client's :ts:cv:`proxy.config.net.per_client.max_connections_in`, until
+   |TS| closes it. Each thread holds at most a quarter of
+   :ts:cv:`proxy.config.net.connections_throttle` (or of the file descriptor
+   limit when that is ``0``) divided by the number of net threads, and at least
+   one; beyond that the oldest held socket is closed, counted in
+   ``proxy.process.ssl.ktls.close_drain_overflow``.
+
+   ``0`` holds nothing: sockets close at once and
+   ``proxy.process.ssl.ktls.close_drain_deferred`` does not count them. A change
+   reloads the SSL configuration and applies to sockets closed afterwards.
 
 .. ts:cv:: CONFIG proxy.config.ssl.server.write_msg_more INT 0
    :reloadable:
@@ -5419,9 +5508,11 @@ SSL Termination
    |TS| warns that the setting has no effect. Ignored while
    :ts:cv:`proxy.config.ssl.ktls.enabled` is set with OpenSSL, whose
    kernel TLS writes through the library's own socket BIO, and on Unix domain
-   sockets. Linux only: elsewhere |TS| warns and ignores it. With OpenSSL, the
-   connections it corks do not take the kernel TLS that an OpenSSL system
-   configuration (``Options = KTLS``) would otherwise enable.
+   sockets. Under BoringSSL it applies to connections that stay on BoringSSL,
+   and stops applying when a connection moves to kernel TLS. Linux only:
+   elsewhere |TS| warns and ignores it. With OpenSSL, the connections it corks
+   do not take the kernel TLS that an OpenSSL system configuration
+   (``Options = KTLS``) would otherwise enable.
 
    While HTTP/2 has more data ready for a stream, the last record of a pass is
    corked too, and pushed when HTTP/2 stops having more ready: when a stream

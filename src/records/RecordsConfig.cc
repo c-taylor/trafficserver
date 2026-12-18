@@ -1297,7 +1297,15 @@ static constexpr RecordElement RecordsConfig[] =
   ,
   {RECT_CONFIG, "proxy.config.ssl.keylog_file", RECD_STRING, nullptr, RECU_DYNAMIC, RR_NULL, RECC_NULL, nullptr, RECA_NULL}
   ,
-  {RECT_CONFIG, "proxy.config.ssl.ktls.enabled", RECD_INT, "0", RECU_RESTART_TS, RR_NULL, RECC_INT, "[0-1]", RECA_NULL}
+  {RECT_CONFIG, "proxy.config.ssl.ktls.enabled", RECD_INT, "0", RECU_DYNAMIC, RR_NULL, RECC_INT, "[0-1]", RECA_NULL}
+  ,
+  {RECT_CONFIG, "proxy.config.ssl.ktls.ciphers", RECD_STRING, "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384", RECU_RESTART_TS, RR_NULL, RECC_NULL, nullptr, RECA_NULL}
+  ,
+#ifdef DEBUG
+  {RECT_CONFIG, "proxy.config.ssl.ktls.test_fault", RECD_INT, "0", RECU_RESTART_TS, RR_NULL, RECC_INT, "[0-6]", RECA_NULL}
+  ,
+#endif
+  {RECT_CONFIG, "proxy.config.ssl.ktls.close_drain_timeout", RECD_INT, "1000", RECU_DYNAMIC, RR_NULL, RECC_INT, "[0-10000]", RECA_NULL}
   ,
   {RECT_CONFIG, "proxy.config.ssl.server.write_msg_more", RECD_INT, "0", RECU_DYNAMIC, RR_NULL, RECC_INT, "[0-1]", RECA_NULL}
   ,

@@ -531,3 +531,221 @@ Stats for Pre-warming TLS Tunnel is registered dynamically. The ``POOL`` in belo
    :type: counter
 
    The number of times zstd decompression of a certificate failed.
+
+.. _admin-stats-ssl-ktls:
+
+Kernel TLS
+----------
+
+The ``proxy.process.ssl.ktls`` metrics exist only where |TS| moves TLS transmit
+to the kernel itself: BoringSSL on Linux, in a build not configured with
+``-DENABLE_ATS_KTLS=OFF``. See :ts:cv:`proxy.config.ssl.ktls.enabled`.
+
+.. ts:stat:: global proxy.process.ssl.ktls.tx_switched integer
+   :type: counter
+
+   Connections whose transmit side moved to kernel TLS.
+
+.. ts:stat:: global proxy.process.ssl.ktls.tx_switched_aes128 integer
+   :type: counter
+
+   Kernel TLS switches with TLS_AES_128_GCM_SHA256.
+
+.. ts:stat:: global proxy.process.ssl.ktls.tx_switched_aes256 integer
+   :type: counter
+
+   Kernel TLS switches with TLS_AES_256_GCM_SHA384.
+
+.. ts:stat:: global proxy.process.ssl.ktls.tx_switched_chacha integer
+   :type: counter
+
+   Kernel TLS switches with TLS_CHACHA20_POLY1305_SHA256.
+
+.. ts:stat:: global proxy.process.ssl.ktls.tx_active integer
+   :type: gauge
+
+   Live connections with kernel TLS transmit.
+
+.. ts:stat:: global proxy.process.ssl.ktls.fallback_version integer
+   :type: counter
+
+   Connections left on BoringSSL because they negotiated a version other than
+   TLS 1.3.
+
+.. ts:stat:: global proxy.process.ssl.ktls.fallback_cipher integer
+   :type: counter
+
+   Connections left on BoringSSL because their cipher is not allowed by
+   :ts:cv:`proxy.config.ssl.ktls.ciphers` or not supported by the kernel.
+
+.. ts:stat:: global proxy.process.ssl.ktls.fallback_early_data integer
+   :type: counter
+
+   Connections left on BoringSSL because of accepted early data or an
+   unfinished handshake.
+
+.. ts:stat:: global proxy.process.ssl.ktls.fallback_record_size integer
+   :type: counter
+
+   Connections left on BoringSSL because
+   :ts:cv:`proxy.config.ssl.max_record_size` is not ``0``.
+
+.. ts:stat:: global proxy.process.ssl.ktls.fallback_tunnel integer
+   :type: counter
+
+   Outbound, tunnelled and QMUX connections, which stay on BoringSSL.
+
+.. ts:stat:: global proxy.process.ssl.ktls.fallback_ulp_unavailable integer
+   :type: counter
+
+   Connections left on BoringSSL because the kernel TLS module is unavailable.
+   The first connection whose ``TCP_ULP`` fails with ``ENOENT`` or
+   ``ENOPROTOOPT`` turns |TS|-managed kernel TLS off until |TS| restarts, so
+   every later connection counts here without trying;
+   ``proxy.process.ssl.ktls.cap.ulp`` reads ``0`` from then on.
+
+.. ts:stat:: global proxy.process.ssl.ktls.fallback_not_connected integer
+   :type: counter
+
+   Connections left on BoringSSL because the peer closed before the switch.
+
+.. ts:stat:: global proxy.process.ssl.ktls.fallback_ulp_error integer
+   :type: counter
+
+   Connections left on BoringSSL because setting the TLS ULP failed.
+
+.. ts:stat:: global proxy.process.ssl.ktls.fallback_tx_error integer
+   :type: counter
+
+   Connections left on BoringSSL because the kernel refused the transmit keys.
+
+.. ts:stat:: global proxy.process.ssl.ktls.fallback_flush integer
+   :type: counter
+
+   Connections left on BoringSSL because flushing BoringSSL before the switch
+   failed or kept blocking.
+
+.. ts:stat:: global proxy.process.ssl.ktls.switch_deferred integer
+   :type: counter
+
+   Switches deferred to the next write because the pre-switch flush would
+   block.
+
+.. ts:stat:: global proxy.process.ssl.ktls.peer_key_update integer
+   :type: counter
+
+   KeyUpdate messages received on kernel TLS connections.
+
+.. ts:stat:: global proxy.process.ssl.ktls.peer_key_update_requested integer
+   :type: counter
+
+   Received KeyUpdate messages that request one in return.
+
+.. ts:stat:: global proxy.process.ssl.ktls.close_unexpected_bssl_write integer
+   :type: counter
+
+   Kernel TLS connections closed because BoringSSL wrote after the switch
+   without its message callback seeing a handshake message or alert.
+
+.. ts:stat:: global proxy.process.ssl.ktls.close_forced integer
+   :type: counter
+
+   Kernel TLS connections closed with nothing sent because BoringSSL had to
+   send a KeyUpdate or an alert, which |TS| does not pass to the kernel.
+
+.. ts:stat:: global proxy.process.ssl.ktls.close_notify_sent integer
+   :type: counter
+
+   close_notify alerts sent as kernel TLS control records.
+
+.. ts:stat:: global proxy.process.ssl.ktls.close_notify_eagain integer
+   :type: counter
+
+   Kernel TLS connections whose close_notify found the socket full, counted
+   once per connection. The close drainer retries the alert while it holds the
+   socket, and counts it in ``proxy.process.ssl.ktls.close_notify_sent`` once
+   sent.
+
+.. ts:stat:: global proxy.process.ssl.ktls.close_with_queue integer
+   :type: counter
+
+   Kernel TLS connections that sent or queued close_notify while TCP held bytes
+   it had not sent, counted once per connection.
+
+.. ts:stat:: global proxy.process.ssl.ktls.close_drain_deferred integer
+   :type: counter
+
+   Closed kernel TLS connections whose socket was held until TCP had its bytes
+   acknowledged. Not counted while
+   :ts:cv:`proxy.config.ssl.ktls.close_drain_timeout` is ``0``.
+
+.. ts:stat:: global proxy.process.ssl.ktls.close_drain_timeout_unsent integer
+   :type: counter
+
+   Held sockets closed at :ts:cv:`proxy.config.ssl.ktls.close_drain_timeout`
+   with bytes TCP had not yet sent, so possibly with records lost.
+
+.. ts:stat:: global proxy.process.ssl.ktls.close_drain_timeout_unacked integer
+   :type: counter
+
+   Held sockets closed at :ts:cv:`proxy.config.ssl.ktls.close_drain_timeout`
+   once TCP had sent everything it held but not had it all acknowledged, so a
+   record may still have been in the kernel TLS queue.
+
+.. ts:stat:: global proxy.process.ssl.ktls.close_drain_overflow integer
+   :type: counter
+
+   Held sockets closed early, oldest first, to make room for a newly closed one
+   when their thread held its limit (see
+   :ts:cv:`proxy.config.ssl.ktls.close_drain_timeout`).
+
+.. ts:stat:: global proxy.process.ssl.ktls.close_drain_held integer
+   :type: gauge
+
+   Closed kernel TLS sockets the close drainer holds now, across all threads.
+   They still count in ``proxy.process.net.connections_currently_open``.
+
+.. ts:stat:: global proxy.process.ssl.ktls.cap.ulp integer
+   :type: gauge
+
+   ``1`` if the kernel TLS ULP is usable. A connection whose ``TCP_ULP`` fails
+   with ``ENOENT`` or ``ENOPROTOOPT``, as when the ``tls`` module has gone, sets
+   it to ``0`` until |TS| restarts; loading the module and probing again does
+   not undo that.
+
+.. ts:stat:: global proxy.process.ssl.ktls.cap.probed integer
+   :type: gauge
+
+   ``1`` once |TS| has probed the kernel, which it does only when kernel TLS is
+   enabled; until then every ``proxy.process.ssl.ktls.cap`` gauge reads ``0``.
+   The gauges keep the last probe's values while kernel TLS is off.
+
+.. ts:stat:: global proxy.process.ssl.ktls.cap.tx13_aes128 integer
+   :type: gauge
+
+   ``1`` if the kernel accepts TLS 1.3 AES-128-GCM transmit keys.
+
+.. ts:stat:: global proxy.process.ssl.ktls.cap.tx13_aes256 integer
+   :type: gauge
+
+   ``1`` if the kernel accepts TLS 1.3 AES-256-GCM transmit keys.
+
+.. ts:stat:: global proxy.process.ssl.ktls.cap.tx13_chacha integer
+   :type: gauge
+
+   ``1`` if the kernel accepts TLS 1.3 ChaCha20-Poly1305 transmit keys.
+
+.. ts:stat:: global proxy.process.ssl.ktls.cap.tx_rekey integer
+   :type: gauge
+
+   ``1`` if the kernel accepts new transmit keys on a connection that has them.
+
+.. ts:stat:: global proxy.process.ssl.ktls.cap.tx_max_payload integer
+   :type: gauge
+
+   ``1`` if the kernel supports ``TLS_TX_MAX_PAYLOAD_LEN``.
+
+.. ts:stat:: global proxy.process.ssl.ktls.cap.cmsg_flush integer
+   :type: gauge
+
+   ``1`` if a zero-length control message closes the open kernel TLS record.

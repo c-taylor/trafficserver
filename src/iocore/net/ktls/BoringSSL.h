@@ -23,7 +23,7 @@
 
 #pragma once
 
-#include "Kernel.h"
+#include "KTLS.h"
 
 #include <openssl/ssl.h>
 
@@ -62,4 +62,16 @@ enum class Prepare { OK, WANT_WRITE, FAILED };
 /// kernel owns the write sequence, so a KeyUpdate response, alert or close_notify from BoringSSL would reuse an AEAD nonce. The
 /// caller's write path must fail closed, for example a write BIO that refuses every write.
 Prepare prepare_tx(SSL *ssl, PreparedTx &out);
+
+/// Flush attempts a switch makes, each ending in WANT_WRITE, before it gives up.
+constexpr uint8_t MAX_FLUSH_ATTEMPTS = 3;
+
+/// A BIO that discards writes, counting their bytes in @a *seen, and refuses reads.
+BIO *new_sink_bio(uint64_t *seen);
+
+/// After TLS_TX: give @a ssl the write BIO @a sink and a quiet shutdown, watch it with note_message(), and mark @a st TX.
+void commit_tx(SSL *ssl, BIO *sink, ConnState &st);
+
+/// The msg callback of a switched connection: note any BoringSSL handshake or alert write in @a st, and count peer KeyUpdates.
+void note_message(ConnState &st, int write_p, int content_type, std::span<const uint8_t> msg);
 } // namespace ktls

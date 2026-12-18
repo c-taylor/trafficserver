@@ -38,6 +38,7 @@
 #include "P_TLSKeyLogger.h"
 #include "SSLRPKUtils.h"
 #include "SSLSessionCache.h"
+#include "ktls/KTLS.h"
 #include "iocore/net/SSLMultiCertConfigLoader.h"
 #include "iocore/net/SSLDiags.h"
 #include "iocore/net/TLSEarlyDataSupport.h"
@@ -61,6 +62,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
 int                SSLConfig::config_index                           = 0;
 int                SSLConfig::configids[]                            = {0, 0};
@@ -83,7 +85,14 @@ init_ssl_ctx_func  SSLConfigParams::init_ssl_ctx_cb                  = nullptr;
 load_ssl_file_func SSLConfigParams::load_ssl_file_cb                 = nullptr;
 swoc::IPRangeSet  *SSLConfigParams::proxy_protocol_ip_addrs          = nullptr;
 bool               SSLConfigParams::ssl_ktls_enabled                 = false;
+uint8_t            SSLConfigParams::ktls_ciphers                     = 0;
 std::atomic<bool>  SSLConfigParams::ssl_write_msg_more{false};
+
+std::atomic<SSLConfigParams::KTLSMode> SSLConfigParams::ktls_mode{SSLConfigParams::KTLSMode::NONE};
+#ifdef DEBUG
+int SSLConfigParams::ktls_test_fault = 0;
+#endif
+std::atomic<int> SSLConfigParams::ktls_close_drain_timeout{SSLConfigParams::KTLS_CLOSE_DRAIN_TIMEOUT_DEFAULT_MS};
 
 const uint32_t EARLY_DATA_DEFAULT_SIZE                         = 16384;
 uint32_t       SSLConfigParams::server_max_early_data          = 0;
@@ -694,11 +703,61 @@ SSLConfigParams::initialize(ConfigContext ctx)
   }
 
   ssl_ktls_enabled = RecGetRecordInt("proxy.config.ssl.ktls.enabled").value_or(0);
-#ifndef SSL_OP_ENABLE_KTLS
-  if (ssl_ktls_enabled) {
-    CfgLoadLog(ctx, DL_Error, "kTLS configured but not supported by OpenSSL library");
-  }
+#ifdef SSL_OP_ENABLE_KTLS
+  constexpr bool library_ktls = true;
+#else
+  constexpr bool library_ktls = false;
 #endif
+  if (ssl_ktls_enabled && !library_ktls && !TS_HAS_ATS_KTLS) {
+    CfgLoadLog(ctx, DL_Error, "kTLS configured but not supported by the TLS library; ignoring");
+    ssl_ktls_enabled = false;
+  }
+  // Probed only once kTLS is enabled, and again when it is enabled after being off.
+  ktls::startup(ssl_ktls_enabled);
+  // Restart-only records, read once.
+  static std::once_flag           ktls_records_once;
+  static std::vector<std::string> ktls_unknown_ciphers;
+  std::call_once(ktls_records_once, [] {
+    const std::string             cipher_list = RecGetRecordStringAlloc("proxy.config.ssl.ktls.ciphers").value_or("");
+    std::vector<std::string_view> unknown;
+    ktls_ciphers = ktls::parse_ciphers(cipher_list, &unknown);
+    ktls_unknown_ciphers.assign(unknown.begin(), unknown.end());
+#ifdef DEBUG
+    ktls_test_fault = RecGetRecordInt("proxy.config.ssl.ktls.test_fault").value_or(0);
+#endif
+  });
+  const ktls::Caps caps = ktls::caps();
+  // New connections read the mode as they start; existing ones keep theirs. One store, so none sees a passing NONE.
+  const KTLSMode mode     = ktls::mode_for(ssl_ktls_enabled, library_ktls, TS_HAS_ATS_KTLS, caps, ktls_ciphers);
+  const KTLSMode previous = ktls_mode.exchange(mode);
+  if (mode != previous) {
+    CfgLoadLog(ctx, DL_Note, "kTLS for new connections: %s",
+               mode == KTLSMode::ATS     ? "ATS" :
+               mode == KTLSMode::LIBRARY ? "TLS library" :
+                                           "off");
+  }
+  // ATS-managed kTLS settings warn once per enable, the initial start included.
+  static bool ats_ktls_was_wanted = false;
+  const bool  ats_ktls_wanted     = ssl_ktls_enabled && !library_ktls;
+  if (ats_ktls_wanted && !ats_ktls_was_wanted) {
+    for (const std::string &name : ktls_unknown_ciphers) {
+      CfgLoadLog(ctx, DL_Warning, "proxy.config.ssl.ktls.ciphers: unknown cipher '%s' ignored", name.c_str());
+    }
+    if (ktls_ciphers == 0) {
+      CfgLoadLog(ctx, DL_Warning, "proxy.config.ssl.ktls.ciphers names no kTLS cipher; Connections stay on BoringSSL");
+    } else if (caps.ulp && (caps.cipher_set() & ktls_ciphers) == 0) {
+      CfgLoadLog(ctx, DL_Warning,
+                 "proxy.config.ssl.ktls.ciphers names no cipher the kernel accepts; Connections stay on BoringSSL");
+    }
+    if (ssl_maxrecord != 0) {
+      CfgLoadLog(ctx, DL_Warning, "kTLS needs proxy.config.ssl.max_record_size 0, not %d; Connections stay on BoringSSL",
+                 ssl_maxrecord);
+    }
+  }
+  ats_ktls_was_wanted = ats_ktls_wanted;
+  ktls_close_drain_timeout.store(
+    RecGetRecordInt("proxy.config.ssl.ktls.close_drain_timeout").value_or(KTLS_CLOSE_DRAIN_TIMEOUT_DEFAULT_MS),
+    std::memory_order_relaxed);
 
   if (const char *ignored = apply_write_msg_more(RecGetRecordInt(WRITE_MSG_MORE).value_or(0)); ignored != nullptr) {
     CfgLoadLog(ctx, DL_Warning, "%s", ignored);

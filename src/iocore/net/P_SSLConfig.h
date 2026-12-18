@@ -49,10 +49,17 @@
 
 #include <openssl/rand.h>
 #include <atomic>
+#include <cstdint>
 
 struct ClientTrust;
 struct SSLCertLookup;
 struct ssl_ticket_key_block;
+
+namespace ktls
+{
+// Defined in ktls/Kernel.h.
+enum class Mode : uint8_t;
+} // namespace ktls
 
 /////////////////////////////////////////////////////////////
 //
@@ -139,6 +146,21 @@ struct SSLConfigParams : public ConfigInfo {
   char *keylog_file;
 
   static bool ssl_ktls_enabled;
+  // Who runs kTLS on new connections: the TLS library (OpenSSL), ATS (BoringSSL TX), or nobody.
+  using KTLSMode = ktls::Mode;
+  // Read by net threads without the config lock.
+  static std::atomic<KTLSMode> ktls_mode;
+  // ktls::Cipher set from proxy.config.ssl.ktls.ciphers, written once at start-up.
+  static uint8_t ktls_ciphers;
+#ifdef DEBUG
+  // proxy.config.ssl.ktls.test_fault, written once at start-up.
+  static int ktls_test_fault;
+#else
+  static constexpr int ktls_test_fault = 0;
+#endif
+  static constexpr int KTLS_CLOSE_DRAIN_TIMEOUT_DEFAULT_MS = 1000;
+  // proxy.config.ssl.ktls.close_drain_timeout in milliseconds; read by net threads without the config lock.
+  static std::atomic<int> ktls_close_drain_timeout;
   // proxy.config.ssl.server.write_msg_more where it can apply; read by net threads without the config lock.
   static std::atomic<bool> ssl_write_msg_more;
 
