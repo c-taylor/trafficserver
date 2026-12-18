@@ -126,6 +126,7 @@ class SSLNetVConnection : public UnixNetVConnection,
   using super = UnixNetVConnection; ///< Parent type.
 
   friend struct SSLNetVConnectionAsyncEpTestAccess;
+  friend struct WriteMoreTestAccess;
 
 public:
   void clear() override;
@@ -328,8 +329,9 @@ public:
 
 protected:
   // UnixNetVConnection
-  bool _isReadyToTransferData() const override;
-  void _beReadyToTransferData() override;
+  bool     _isReadyToTransferData() const override;
+  void     _beReadyToTransferData() override;
+  CorkMode _cork_mode() override;
 
   // TLSBasicSupport
   SSL *
