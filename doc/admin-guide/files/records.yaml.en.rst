@@ -6257,13 +6257,28 @@ HTTP/2 Configuration
    frames. The default value is 0.5 and it measn write operation is going to be
    triggered when half or more of the buffer is occupied.
 
-.. ts:cv:: CONFIG proxy.config.http2.write_time_threshold INT 100
+.. ts:cv:: CONFIG proxy.config.http2.write_time_threshold INT 40
    :reloadable:
+   :overridable:
    :units: milliseconds
 
-   Specifies the time threshold for triggering write operation for sending HTTP/2
-   frames. Write operation will be triggered at least once every this configured
-   number of millisecond regardless of pending data size.
+   The longest a stream that has run out of data may hold its session's
+   pending frames, from all its streams, before they are written. They are
+   written sooner when they reach the write size threshold
+   (:ts:cv:`proxy.config.http2.write_size_threshold`), when a stream ends, and
+   when a stream or the connection has no flow-control window left. ``0``
+   writes them as soon as the stream runs out of data, for streams that need
+   each write sent at once, such as gRPC server streaming or server-sent
+   events. With :ts:cv:`proxy.config.http2.stream_priority_enabled` set, a
+   stream that runs out of data is written at once.
+
+   Each stream reads the value from its transaction, so it can be set per remap
+   rule with :ref:`admin-plugins-conf-remap` or by a plugin with
+   :func:`TSHttpTxnConfigIntSet`. A stream to an origin reads it from the
+   transaction whose request it carries. The session has one timer: when
+   streams with different values run out of data, the pending frames are
+   written at the earliest of their deadlines, and at once when a stream whose
+   value is ``0`` runs out of data.
 
 .. ts:cv:: CONFIG proxy.config.http2.default_buffer_water_mark INT 32768
    :reloadable:

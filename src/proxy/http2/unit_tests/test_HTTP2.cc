@@ -27,6 +27,7 @@
 
 #include "proxy/http2/HTTP2.h"
 #include "iocore/eventsystem/IOBuffer.h"
+#include "records/RecordsConfig.h"
 
 #include "tsutil/PostScript.h"
 
@@ -493,4 +494,28 @@ TEST_CASE("Parse a header split across IOBuffer blocks at EOF", "[HTTP2]")
     CHECK(parsed.value_get("Cookie"sv) == large_value);
     CHECK(parsed.value_get("X-Pad"sv) == pad_value);
   }
+}
+
+TEST_CASE("write_time_threshold defaults to 40 ms", "[HTTP2]")
+{
+  // Pins the documented default.
+  RecordElement const *record = GetRecordElementByName("proxy.config.http2.write_time_threshold");
+  REQUIRE(record != nullptr);
+  CHECK(std::string_view{record->value} == "40");
+}
+
+TEST_CASE("The flush timer deadline never moves later", "[HTTP2]")
+{
+  constexpr ink_hrtime armed = HRTIME_MSECONDS(100);
+  constexpr ink_hrtime step  = HRTIME_MSECONDS(1);
+
+  // Earlier replaces later.
+  CHECK(http2_flush_deadline_replaces(true, armed, armed - step));
+  // Later does not replace earlier.
+  CHECK_FALSE(http2_flush_deadline_replaces(true, armed, armed + step));
+  // Equal keeps the armed timer.
+  CHECK_FALSE(http2_flush_deadline_replaces(true, armed, armed));
+  // Cancel leaves the old deadline behind; the next arm takes any deadline.
+  CHECK(http2_flush_deadline_replaces(false, armed, armed + step));
+  CHECK(http2_flush_deadline_replaces(false, armed, armed - step));
 }

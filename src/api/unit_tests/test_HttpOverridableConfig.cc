@@ -74,6 +74,18 @@ public:
     return _sm.t_state.txn_conf->insert_forwarded;
   }
 
+  const OverridableHttpConfigParams &
+  txn_conf() const
+  {
+    return *_sm.t_state.txn_conf;
+  }
+
+  const OverridableHttpConfigParams &
+  global_conf() const
+  {
+    return _sm.t_state.http_config_param->oride;
+  }
+
 private:
   HttpSM _sm;
 };
@@ -211,4 +223,28 @@ TEST_CASE("Round trip bounded SSL string overrides", "[api][overridable-config]"
     CHECK(actual == nullptr);
     CHECK(actual_length == 0);
   }
+}
+
+TEST_CASE("Override the HTTP/2 write time threshold per transaction", "[api][overridable-config]")
+{
+  TestHttpTxn            txn;
+  TSOverridableConfigKey key;
+  TSRecordDataType       type;
+  TSMgmtInt              actual;
+
+  REQUIRE(TSHttpTxnConfigFind("proxy.config.http2.write_time_threshold", -1, &key, &type) == TS_SUCCESS);
+  CHECK(key == TS_CONFIG_HTTP2_WRITE_TIME_THRESHOLD);
+  CHECK(type == TS_RECORDDATATYPE_INT);
+
+  TSMgmtInt const global = txn.global_conf().http2_write_time_threshold;
+  REQUIRE(global > 0);
+  REQUIRE(TSHttpTxnConfigIntGet(txn, key, &actual) == TS_SUCCESS);
+  CHECK(actual == global);
+
+  // 0, as conf_remap sets it for a rule whose streams must not be held; Http2Stream reads txn_conf.
+  REQUIRE(TSHttpTxnConfigIntSet(txn, key, 0) == TS_SUCCESS);
+  REQUIRE(TSHttpTxnConfigIntGet(txn, key, &actual) == TS_SUCCESS);
+  CHECK(actual == 0);
+  CHECK(txn.txn_conf().http2_write_time_threshold == 0);
+  CHECK(txn.global_conf().http2_write_time_threshold == global);
 }

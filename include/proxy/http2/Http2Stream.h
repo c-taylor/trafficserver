@@ -92,6 +92,9 @@ public:
   void           update_read_request(bool send_update);
   void           update_write_request(bool send_update);
 
+  // proxy.config.http2.write_time_threshold for this stream's transaction, in milliseconds.
+  uint32_t write_time_threshold() const;
+
   void                  signal_read_event(int event);
   void                  signal_final_read_event(int event);
   static constexpr auto CALL_UPDATE = true;
