@@ -336,7 +336,8 @@ http2                                    Inbound   Indicates whether the H2 prot
                                                    protocol negotiation list.  The valid values are :code:`on` or :code:`off`.
 
 http2_buffer_water_mark                  Inbound   Specifies the high water mark for all HTTP/2 frames on an outgoing connection.
-                                                   By default this is :ts:cv:`proxy.config.http2.default_buffer_water_mark`.
+                                                   By default this is :ts:cv:`proxy.config.http2.default_buffer_water_mark`,
+                                                   which also gives the write sizes each value produces.
                                                    NOTE: Connection coalescing may prevent this from taking effect.
 
 http2_initial_window_size_in             Inbound   Specifies the initial HTTP/2 stream window size for inbound connections that
