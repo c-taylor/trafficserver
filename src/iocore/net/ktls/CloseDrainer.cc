@@ -124,8 +124,14 @@ drain_check(DrainEntry &e, ink_hrtime now)
 }
 
 bool
-drain_and_close(int fd, ConnState &st, HeldCounts counts)
+drain_and_close(int fd, ConnState &st, HeldCounts counts, bool open_record, bool cmsg_flush)
 {
+  // Without close_notify, as after the peer's FIN, nothing else pushes the open record. EAGAIN still closes it, behind TCP.
+  if (close_flushes_record(st, open_record, cmsg_flush)) {
+    if (int err = flush_record(fd); err == 0 || err == EAGAIN || err == EWOULDBLOCK) {
+      Metrics::Counter::increment(stats.record_flush);
+    }
+  }
   // close() frees records kTLS has not handed to TCP, which it pushes then only as far as TCP has room. A timeout of 0 closes at
   // once.
   const int timeout_ms = SSLConfigParams::ktls_close_drain_timeout.load(std::memory_order_relaxed);

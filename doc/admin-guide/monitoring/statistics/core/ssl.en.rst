@@ -672,6 +672,17 @@ to the kernel itself: BoringSSL on Linux, in a build not configured with
    Kernel TLS connections that sent or queued close_notify while TCP held bytes
    it had not sent, counted once per connection.
 
+.. ts:stat:: global proxy.process.ssl.ktls.record_flush integer
+   :type: counter
+
+   Open kernel TLS records closed by a zero-length control message, on a push
+   or at close.
+
+.. ts:stat:: global proxy.process.ssl.ktls.cork_tail_push integer
+   :type: counter
+
+   Pushes on kernel TLS connections after a write handed off with more to come.
+
 .. ts:stat:: global proxy.process.ssl.ktls.close_drain_deferred integer
    :type: counter
 

@@ -1305,6 +1305,8 @@ static constexpr RecordElement RecordsConfig[] =
   {RECT_CONFIG, "proxy.config.ssl.ktls.test_fault", RECD_INT, "0", RECU_RESTART_TS, RR_NULL, RECC_INT, "[0-6]", RECA_NULL}
   ,
 #endif
+  {RECT_CONFIG, "proxy.config.ssl.ktls.cork", RECD_INT, "1", RECU_DYNAMIC, RR_NULL, RECC_INT, "[0-1]", RECA_NULL}
+  ,
   {RECT_CONFIG, "proxy.config.ssl.ktls.close_drain_timeout", RECD_INT, "1000", RECU_DYNAMIC, RR_NULL, RECC_INT, "[0-10000]", RECA_NULL}
   ,
   {RECT_CONFIG, "proxy.config.ssl.server.write_msg_more", RECD_INT, "0", RECU_DYNAMIC, RR_NULL, RECC_INT, "[0-1]", RECA_NULL}
