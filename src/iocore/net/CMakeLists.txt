@@ -81,6 +81,13 @@ add_library(
 )
 add_library(ts::inknet ALIAS inknet)
 
+# Portable apart from the kernel probe, which builds only where TS_HAS_ATS_KTLS.
+target_sources(inknet PRIVATE ktls/Kernel.cc)
+# The key derivation also builds and is tested off Linux.
+if(ENABLE_ATS_KTLS AND HAVE_BSSL_GET_TRAFFIC_SECRETS)
+  target_sources(inknet PRIVATE ktls/BoringSSL.cc)
+endif()
+
 if(TS_USE_QUIC OR TS_USE_QMUX)
   add_subdirectory(quic)
 
@@ -152,6 +159,7 @@ if(BUILD_TESTING)
     unit_tests/test_BIOFastopen.cc
     unit_tests/test_ConnectionTracker.cc
     unit_tests/test_EventIOMigration.cc
+    unit_tests/test_KTLSKernel.cc
     unit_tests/test_NetHandler.cc
     unit_tests/test_ProxyProtocol.cc
     unit_tests/test_SSLCertLookup.cc
@@ -178,6 +186,12 @@ if(BUILD_TESTING)
   )
   if(SSLLIB_IS_AT_LEAST_OPENSSL3)
     target_sources(test_net PRIVATE unit_tests/test_SSLDHParams.cc)
+  endif()
+  if(ENABLE_ATS_KTLS AND HAVE_BSSL_GET_TRAFFIC_SECRETS)
+    target_sources(test_net PRIVATE unit_tests/test_KTLSBoringSSL.cc)
+    target_compile_definitions(
+      test_net PRIVATE HAVE_SSL_CTX_SET1_TLS13_CIPHERS=$<BOOL:${HAVE_SSL_CTX_SET1_TLS13_CIPHERS}>
+    )
   endif()
   if(EXTERNAL_LIBSWOC)
     # A system libswoc may lack fixes made in lib/swoc, so tests that need them skip.

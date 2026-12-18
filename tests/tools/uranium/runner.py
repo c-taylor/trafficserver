@@ -352,6 +352,7 @@ def launch_container(source_root: Path, arguments: Sequence[str]) -> int:
     )
     for variable in (
         "ATS_URTEST_BUILD_JOBS",
+        "ATS_URTEST_EXPECT_ATS_KTLS",
         "ATS_URTEST_EXPECT_OPENSSL_KTLS",
         "ATS_URTEST_SANDBOX",
         "RUN_CACHE_CONTENTION_TEST",
