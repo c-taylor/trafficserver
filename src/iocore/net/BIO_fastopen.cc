@@ -31,6 +31,8 @@
 #include <openssl/bio.h>
 #include <openssl/opensslv.h>
 
+#include <cstring>
+
 namespace
 {
 
@@ -318,12 +320,14 @@ fastopen_ctrl(BIO *bio, int cmd, long larg, void *ptr)
   return fastopen_socket_ctrl(bio, cmd, larg, ptr);
 }
 
+static constexpr char FASTOPEN_NAME[] = "fastopen";
+
 #ifndef HAVE_BIO_METH_NEW
 
 static const BIO_METHOD fastopen_methods[] = {
   {
    .type          = BIO_TYPE_SOCKET,
-   .name          = "fastopen",
+   .name          = FASTOPEN_NAME,
    .bwrite        = fastopen_bwrite,
    .bread         = fastopen_bread,
    .bputs         = nullptr,
@@ -336,7 +340,7 @@ static const BIO_METHOD fastopen_methods[] = {
 };
 #else // defined(HAVE_BIO_METH_NEW)
 static const BIO_METHOD *fastopen_methods = [] {
-  BIO_METHOD *methods = BIO_meth_new(BIO_TYPE_SOCKET, "fastopen");
+  BIO_METHOD *methods = BIO_meth_new(BIO_TYPE_SOCKET, FASTOPEN_NAME);
   BIO_meth_set_write(methods, fastopen_bwrite);
   BIO_meth_set_read(methods, fastopen_bread);
   BIO_meth_set_ctrl(methods, fastopen_ctrl);
@@ -365,6 +369,14 @@ BIO_fastopen_new_for_ssl(SSL *ssl, int fd)
 #endif
   return bio;
 }
+
+#ifdef SSL_OP_ENABLE_KTLS
+bool
+BIO_is_fastopen(const BIO *bio)
+{
+  return std::strcmp(BIO_method_name(bio), FASTOPEN_NAME) == 0;
+}
+#endif
 
 void
 BIO_fastopen_set_dest_addr(BIO *bio, const sockaddr *dest_addr)

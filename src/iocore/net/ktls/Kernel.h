@@ -26,8 +26,10 @@
 #include "tscore/ink_config.h"
 #include "tsutil/Metrics.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -230,6 +232,116 @@ mode_for(bool enabled, bool library_ktls, bool ats_ktls, const Caps &c, uint8_t 
   return ats_ktls && c.ulp && (c.cipher_set() & ciphers) != 0 ? Mode::ATS : Mode::NONE;
 }
 
+/// Who can run kTLS on new connections, and whether they do without an sni.yaml ktls; stored and read as one value.
+struct Policy {
+  Mode available  = Mode::NONE; ///< mode_for() with kTLS enabled: what the library, the build and the kernel can do.
+  bool by_default = false;      ///< proxy.config.ssl.ktls.enabled.
+
+  /// The mode for a connection whose sni.yaml ktls is @a sni, which wins over proxy.config.ssl.ktls.enabled when set.
+  constexpr Mode
+  for_connection(std::optional<bool> sni) const
+  {
+    return sni.value_or(by_default) ? available : Mode::NONE;
+  }
+
+  /// The mode for a connection without an sni.yaml ktls: mode_for() with proxy.config.ssl.ktls.enabled.
+  constexpr Mode
+  default_mode() const
+  {
+    return for_connection(std::nullopt);
+  }
+
+  /// Whether sni.yaml ktls @a sni keeps a connection from trying ATS-managed kTLS.
+  constexpr bool
+  sni_disabled(std::optional<bool> sni) const
+  {
+    return sni.has_value() && !*sni && available == Mode::ATS;
+  }
+};
+
+// Net threads load it on every handshake.
+static_assert(std::atomic<Policy>::is_always_lock_free);
+
+/// The Policy for proxy.config.ssl.ktls.enabled @a enabled; other arguments as for mode_for().
+constexpr Policy
+policy_for(bool enabled, bool library_ktls, bool ats_ktls, const Caps &c, uint8_t ciphers)
+{
+  return {mode_for(true, library_ktls, ats_ktls, c, ciphers), enabled};
+}
+
+/// What connections whose sni.yaml entry sets ktls: true get.
+enum class NamedMode : uint8_t {
+  UNUSED,      ///< No name sets ktls: true.
+  ATS,         ///< ATS-managed kTLS TX.
+  LIBRARY,     ///< The TLS library's kTLS.
+  UNSUPPORTED, ///< None: neither the TLS library nor the build has kTLS.
+  KERNEL,      ///< None: the kernel takes no TLS ULP, or no cipher of proxy.config.ssl.ktls.ciphers.
+  CORKED,      ///< None: proxy.config.ssl.server.write_msg_more installs the corking BIO, which carries no library kTLS.
+};
+
+/// The NamedMode for @a p where an sni.yaml name sets ktls: true (@a sni_wanted), the corking BIO in use if @a corked; other
+/// arguments as for mode_for().
+constexpr NamedMode
+named_mode(const Policy &p, bool sni_wanted, bool library_ktls, bool ats_ktls, bool corked)
+{
+  if (!sni_wanted) {
+    return NamedMode::UNUSED;
+  }
+  switch (p.available) {
+  case Mode::ATS:
+    return NamedMode::ATS;
+  case Mode::LIBRARY:
+    return corked ? NamedMode::CORKED : NamedMode::LIBRARY;
+  case Mode::NONE:
+    break;
+  }
+  return library_ktls || ats_ktls ? NamedMode::KERNEL : NamedMode::UNSUPPORTED;
+}
+
+/// What SSL and sni.yaml loads keep between kTLS updates.
+struct LoadState {
+  bool                enabled = false;                ///< proxy.config.ssl.ktls.enabled at the last SSL load.
+  std::optional<bool> sni_wanted;                     ///< An sni.yaml name sets ktls: true; unset until sni.yaml has loaded.
+  bool                ats_wanted = false;             ///< ATS-managed kTLS was wanted, by the record or a name.
+  NamedMode           named      = NamedMode::UNUSED; ///< The last NamedMode.
+};
+
+/// What a load does before it stores the Policy.
+struct LoadStep {
+  std::optional<bool> probe;                 ///< The startup() argument; unset: no call.
+  bool                warn_settings = false; ///< ATS-managed kTLS became wanted: warn about settings that keep it off.
+};
+
+/// Fold an SSL load's @a enabled or an sni.yaml load's @a sni_wanted into @a state; unset arguments keep what @a state has.
+/// Other arguments as for mode_for().
+constexpr LoadStep
+on_load(LoadState &state, std::optional<bool> enabled, std::optional<bool> sni_wanted, bool library_ktls, bool ats_ktls)
+{
+  state.enabled = enabled.value_or(state.enabled);
+  if (sni_wanted.has_value()) {
+    state.sni_wanted = sni_wanted;
+  }
+  const bool sni = state.sni_wanted.value_or(false);
+  LoadStep   step;
+  // With the record at 0, wait for sni.yaml: a ktls: true name may yet want the probe.
+  if (state.enabled || state.sni_wanted.has_value()) {
+    step.probe = state.enabled || sni;
+  }
+  const bool ats_wanted = ats_ktls && !library_ktls && (state.enabled || sni);
+  step.warn_settings    = ats_wanted && !state.ats_wanted;
+  state.ats_wanted      = ats_wanted;
+  return step;
+}
+
+/// Record @a named in @a state; returns whether to log it: it changed, and some name sets ktls: true.
+constexpr bool
+note_named(LoadState &state, NamedMode named)
+{
+  const bool changed = named != state.named;
+  state.named        = named;
+  return changed && named != NamedMode::UNUSED;
+}
+
 /// The last probe's capabilities, with ulp cleared after disable_ulp(); all false before the first probe or where ATS kTLS is not
 /// built.
 Caps caps();
@@ -259,6 +371,7 @@ struct Stats {
   ts::Metrics::Counter::AtomicType *fallback_tx_error           = nullptr;
   ts::Metrics::Counter::AtomicType *fallback_flush              = nullptr;
   ts::Metrics::Counter::AtomicType *switch_deferred             = nullptr;
+  ts::Metrics::Counter::AtomicType *sni_disabled                = nullptr;
   ts::Metrics::Counter::AtomicType *peer_key_update             = nullptr;
   ts::Metrics::Counter::AtomicType *peer_key_update_requested   = nullptr;
   ts::Metrics::Counter::AtomicType *close_unexpected_bssl_write = nullptr;
