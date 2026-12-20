@@ -6237,6 +6237,32 @@ HTTP/2 Configuration
 
    Specifies the high water mark for all HTTP/2 frames on an outgoing connection.
 
+   |TS| adds another DATA frame to a session's write buffer while the buffer holds no more than this many bytes, so a
+   write to the socket carries the frame that took the buffer past the mark. A full DATA frame is 16,393 bytes: 16,384
+   bytes of payload and a 9-byte frame header. Over TLS, each record carries at most 16,384 bytes and adds 22 bytes
+   with TLS 1.3 (29 with TLS 1.2 and AES-GCM); the frame headers spill into one more record, so ``n`` full frames take
+   ``n + 1`` records. With full frames, the water mark sets the size of each write:
+
+   ======= ============= =================== ======================
+   Frames  HTTP/2 bytes  Bytes with TLS 1.3  Water marks giving it
+   ======= ============= =================== ======================
+   1       16,393        16,437              up to 16,392
+   2       32,786        32,852              16,393 to 32,785
+   3       49,179        49,267              32,786 to 49,178
+   4       65,572        65,682              49,179 to 65,571
+   ======= ============= =================== ======================
+
+   A water mark of ``n`` times 16 KiB therefore gives ``n`` frames, 9 bytes per frame more than the mark, plus the TLS
+   records. The default, 32768, writes 32,852 bytes with TLS 1.3. 65536 writes 65,682 bytes, which does not fit one
+   64 KiB TCP segment on loopback (MSS 65,483 bytes) or one GSO send on a 1500-byte MTU path (45 segments of a
+   1448-byte MSS, 65,160 bytes, the most Linux's 64 KiB GSO limit allows).
+
+   A frame shorter than 16,384 bytes, at the end of a body or on a stream limited by its flow-control window, leaves
+   room under the mark for one more full frame, so a write can reach the water mark plus 16,393 bytes. The ranges in
+   the table assume the buffer holds only full DATA frames: a HEADERS frame or a stream's short last frame takes the
+   buffer past the mark sooner, so a water mark at the bottom of a range can give one frame fewer. A value inside a
+   range, such as 40960 for three frames, is more reliable than the range's lower bound.
+
    You can override this global setting on a per domain basis in the :file:`sni.yaml` file using the :ref:`http2_buffer_water_mark <override-h2-properties>` attribute.
 
 HTTP/3 Configuration
