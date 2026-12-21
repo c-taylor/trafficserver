@@ -44,6 +44,7 @@ if(BUILD_TESTING)
     unit_tests/main.cc
     unit_tests/test_HTTP2.cc
     unit_tests/test_Http2Frame.cc
+    unit_tests/test_Http2FlushPolicy.cc
     unit_tests/test_HpackIndexingTable.cc
   )
   target_link_libraries(test_http2 PRIVATE Catch2::Catch2WithMain records tscore hdrs inkevent configmanager)
