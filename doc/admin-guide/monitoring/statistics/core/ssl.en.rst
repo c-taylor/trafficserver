@@ -631,6 +631,15 @@ to the kernel itself: BoringSSL on Linux, in a build not configured with
    Switches deferred to the next write because the pre-switch flush would
    block.
 
+.. ts:stat:: global proxy.process.ssl.ktls.sni_disabled integer
+   :type: counter
+
+   Connections that skipped the switch to kernel TLS because their
+   :file:`sni.yaml` entry sets ``ktls: false``. They count here only where |TS|
+   could run kernel TLS (the kernel takes the TLS ULP and a cipher of
+   :ts:cv:`proxy.config.ssl.ktls.ciphers`), and under no ``fallback_*``
+   counter.
+
 .. ts:stat:: global proxy.process.ssl.ktls.peer_key_update integer
    :type: counter
 
