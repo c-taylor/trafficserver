@@ -22,6 +22,7 @@
 */
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 
@@ -353,6 +354,45 @@ TEST_CASE("The header blocks limit is double the header list size", "[HTTP2]")
   CHECK(http2_max_header_blocks_length(UINT32_MAX / 2) == UINT32_MAX - 1);
   CHECK(http2_max_header_blocks_length(UINT32_MAX / 2 + 1) == UINT32_MAX);
   CHECK(http2_max_header_blocks_length(UINT32_MAX) == UINT32_MAX);
+}
+
+namespace
+{
+constexpr bool CLOSING_ON_ERROR = true;  ///< A connection error is closing the connection.
+constexpr bool OPEN_OR_DRAINING = false; ///< No connection error: open, or draining after a graceful GOAWAY.
+constexpr bool SENDABLE         = true;  ///< The frame may be written.
+constexpr bool WITHHELD         = false; ///< The frame must not be written.
+
+struct SendableFrameCase {
+  char const    *description;         ///< What the case exercises.
+  Http2FrameType type;                ///< The type of the frame to write.
+  bool           is_closing_on_error; ///< Whether a connection error is closing the connection.
+  bool           is_sendable;         ///< Whether the frame may be written.
+};
+} // namespace
+
+TEST_CASE("Only the GOAWAY may be written once a connection error closes the connection", "[HTTP2]")
+{
+  auto const test = GENERATE(values<SendableFrameCase>({
+    {"DATA on an open connection",             HTTP2_FRAME_TYPE_DATA,          OPEN_OR_DRAINING, SENDABLE},
+    {"HEADERS on an open connection",          HTTP2_FRAME_TYPE_HEADERS,       OPEN_OR_DRAINING, SENDABLE},
+    {"RST_STREAM on an open connection",       HTTP2_FRAME_TYPE_RST_STREAM,    OPEN_OR_DRAINING, SENDABLE},
+    {"WINDOW_UPDATE on an open connection",    HTTP2_FRAME_TYPE_WINDOW_UPDATE, OPEN_OR_DRAINING, SENDABLE},
+    {"GOAWAY on an open connection",           HTTP2_FRAME_TYPE_GOAWAY,        OPEN_OR_DRAINING, SENDABLE},
+    {"DATA after a connection error",          HTTP2_FRAME_TYPE_DATA,          CLOSING_ON_ERROR, WITHHELD},
+    {"HEADERS after a connection error",       HTTP2_FRAME_TYPE_HEADERS,       CLOSING_ON_ERROR, WITHHELD},
+    {"PRIORITY after a connection error",      HTTP2_FRAME_TYPE_PRIORITY,      CLOSING_ON_ERROR, WITHHELD},
+    {"RST_STREAM after a connection error",    HTTP2_FRAME_TYPE_RST_STREAM,    CLOSING_ON_ERROR, WITHHELD},
+    {"SETTINGS after a connection error",      HTTP2_FRAME_TYPE_SETTINGS,      CLOSING_ON_ERROR, WITHHELD},
+    {"PUSH_PROMISE after a connection error",  HTTP2_FRAME_TYPE_PUSH_PROMISE,  CLOSING_ON_ERROR, WITHHELD},
+    {"PING after a connection error",          HTTP2_FRAME_TYPE_PING,          CLOSING_ON_ERROR, WITHHELD},
+    {"WINDOW_UPDATE after a connection error", HTTP2_FRAME_TYPE_WINDOW_UPDATE, CLOSING_ON_ERROR, WITHHELD},
+    {"CONTINUATION after a connection error",  HTTP2_FRAME_TYPE_CONTINUATION,  CLOSING_ON_ERROR, WITHHELD},
+    {"the error's GOAWAY",                     HTTP2_FRAME_TYPE_GOAWAY,        CLOSING_ON_ERROR, SENDABLE},
+  }));
+  CAPTURE(test.description, static_cast<int>(test.type), test.is_closing_on_error);
+
+  CHECK(http2_frame_is_sendable(test.type, test.is_closing_on_error) == test.is_sendable);
 }
 
 namespace

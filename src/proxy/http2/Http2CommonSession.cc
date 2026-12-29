@@ -150,6 +150,11 @@ Http2CommonSession::set_half_close_local_flag(bool flag)
 int64_t
 Http2CommonSession::xmit(const Http2TxFrame &frame, bool flush)
 {
+  if (!http2_frame_is_sendable(frame.type(), this->connection_state.is_closing_on_error())) [[unlikely]] {
+    Http2SsnDebug("not sending a frame of type %d: closing on a connection error", static_cast<int>(frame.type()));
+    return 0;
+  }
+
   int64_t len                       = frame.write_to(this->write_buffer);
   this->_pending_sending_data_size += len;
   if (!flush) {
@@ -393,8 +398,7 @@ Http2CommonSession::do_process_frame_read(int /* event ATS_UNUSED */, VIO *vio, 
       this->connection_state.restart_receiving(nullptr);
       if (err > Http2ErrorCode::HTTP2_ERROR_NO_ERROR) {
         if (!this->connection_state.is_state_closed()) {
-          this->connection_state.send_goaway_frame(this->connection_state.get_latest_stream_id_in(), err);
-          this->set_half_close_local_flag(true);
+          this->connection_state.close_on_connection_error(err);
         }
       }
       return 0;

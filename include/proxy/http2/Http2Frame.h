@@ -61,6 +61,13 @@ public:
 
   virtual int64_t write_to(MIOBuffer *iobuffer) const = 0;
 
+  /// The frame type, as carried in the frame header.
+  Http2FrameType
+  type() const
+  {
+    return static_cast<Http2FrameType>(_hdr.type);
+  }
+
 protected:
   Http2FrameHeader _hdr;
 };
