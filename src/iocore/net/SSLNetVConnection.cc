@@ -943,6 +943,7 @@ SSLNetVConnection::_ktls_try_enable_tx()
   in.tunnel = in.tunnel || this->_qmux_connection != nullptr;
 #endif
   in.redo_write = this->redoWriteSize;
+  in.sni        = this->hints_from_sni.ktls;
   ktls::try_enable_tx(this->ssl, this->get_socket(), in, this->_ktls);
 }
 

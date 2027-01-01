@@ -134,6 +134,17 @@ TEST_CASE("YamlSNIConfig sets port ranges appropriately")
   }
 }
 
+TEST_CASE("YamlSNIConfig parses ktls; unset by default")
+{
+  YamlSNIConfig conf{};
+  swoc::Errata  zret{conf.loader(_XSTR(LIBINKNET_UNIT_TEST_DIR) "/sni_conf_test_ktls.yaml")};
+  REQUIRE(zret.is_ok());
+  REQUIRE(conf.items.size() == 3);
+  CHECK(conf.items[0].ktls == true);
+  CHECK(conf.items[1].ktls == false);
+  CHECK_FALSE(conf.items[2].ktls.has_value());
+}
+
 TEST_CASE("YamlSNIConfig parses verify_client_rpk_ca with verify_client")
 {
   // Kept out of sni_conf_test.yaml, which SNIConfigParams tests also load: SNIConfigParams loads the
@@ -167,6 +178,27 @@ TEST_CASE("YamlSNIConfig refuses verify_client_rpk_ca without verify_client")
   errorstream << zret;
   CHECK(errorstream.str() ==
         "Error: exception - yaml-cpp: error at line 19, column 25: verify_client_rpk_ca requires verify_client\n");
+}
+
+TEST_CASE("YamlSNIConfig rejects a ktls that is not a boolean")
+{
+  // Not the 0 and 1 of proxy.config.ssl.ktls.enabled either.
+  const std::string value{GENERATE("maybe", "1")};
+  CAPTURE(value);
+  char path[] = "/tmp/sni_conf_test_ktls_XXXXXX";
+  int  fd     = mkstemp(path);
+  REQUIRE(fd >= 0);
+  const std::string yaml = "sni:\n- fqdn: ktls.com\n  ktls: " + value + "\n";
+  REQUIRE(write(fd, yaml.data(), yaml.size()) == static_cast<ssize_t>(yaml.size()));
+  close(fd);
+
+  YamlSNIConfig     conf{};
+  swoc::Errata      zret{conf.loader(path)};
+  std::stringstream errorstream;
+  errorstream << zret;
+  unlink(path);
+  CHECK_FALSE(zret.is_ok());
+  CHECK(errorstream.str().find("bad conversion") != std::string::npos);
 }
 
 TEST_CASE("YamlConfig handles bad ports appropriately.")

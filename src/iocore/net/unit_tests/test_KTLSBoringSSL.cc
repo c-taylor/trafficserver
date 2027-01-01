@@ -711,9 +711,9 @@ TEST_CASE("kTLS deferred switch is dropped once kTLS is disabled", "[ktls]")
   ktls::SwitchInput in;
   in.inbound = true;
 
-  const auto           mode = SSLConfigParams::ktls_mode.exchange(ktls::Mode::NONE);
-  const ktls::Switched s    = ktls::try_enable_tx(p.server.get(), -1, in, st);
-  SSLConfigParams::ktls_mode.store(mode);
+  const auto           policy = SSLConfigParams::ktls_policy.exchange(ktls::Policy{ktls::Mode::ATS, false});
+  const ktls::Switched s      = ktls::try_enable_tx(p.server.get(), -1, in, st);
+  SSLConfigParams::ktls_policy.store(policy);
   ktls::stats = saved;
 
   CHECK_FALSE(s.on);
@@ -721,6 +721,58 @@ TEST_CASE("kTLS deferred switch is dropped once kTLS is disabled", "[ktls]")
   CHECK(counted.load() == 0);
   // Nothing was flushed or swapped: BoringSSL keeps its BIO.
   CHECK(SSL_get_wbio(p.server.get()) == p.sbio);
+}
+
+TEST_CASE("kTLS sni.yaml ktls decides before proxy.config.ssl.ktls.enabled", "[ktls]")
+{
+  using Counter           = ts::Metrics::Counter::AtomicType;
+  const ktls::Stats saved = ktls::stats;
+  Counter           sni_disabled, attempts;
+  ktls::stats.sni_disabled = &sni_disabled;
+  for (auto field : {&ktls::Stats::fallback_version, &ktls::Stats::fallback_cipher, &ktls::Stats::fallback_early_data,
+                     &ktls::Stats::fallback_record_size, &ktls::Stats::fallback_tunnel, &ktls::Stats::fallback_ulp_unavailable,
+                     &ktls::Stats::fallback_not_connected, &ktls::Stats::fallback_ulp_error, &ktls::Stats::fallback_tx_error,
+                     &ktls::Stats::fallback_flush, &ktls::Stats::switch_deferred, &ktls::Stats::tx_switched}) {
+    ktls::stats.*field = &attempts;
+  }
+  const ktls::Policy saved_policy = SSLConfigParams::ktls_policy.load();
+
+  auto              sctx = server_ctx(ktls::SUITE_AES_128_GCM_SHA256);
+  auto              cctx = client_ctx();
+  Pair              p(sctx.get(), cctx.get());
+  ktls::ConnState   st;
+  ktls::SwitchInput in;
+  in.inbound = true;
+  // Ineligible before anything touches the socket: a switch attempt ends in a fallback.
+  in.tunnel = true;
+
+  SECTION("false skips the switch with the record at 1, counted in sni_disabled alone")
+  {
+    SSLConfigParams::ktls_policy.store(ktls::Policy{ktls::Mode::ATS, true});
+    in.sni = false;
+    CHECK_FALSE(ktls::try_enable_tx(p.server.get(), -1, in, st).on);
+    CHECK(sni_disabled.load() == 1);
+    CHECK(attempts.load() == 0);
+  }
+  SECTION("true tries the switch with the record at 0")
+  {
+    SSLConfigParams::ktls_policy.store(ktls::Policy{ktls::Mode::ATS, false});
+    in.sni = true;
+    CHECK_FALSE(ktls::try_enable_tx(p.server.get(), -1, in, st).on);
+    CHECK(sni_disabled.load() == 0);
+    CHECK(attempts.load() == 1);
+  }
+  SECTION("Unset follows the record at 0: nothing tried, nothing counted")
+  {
+    SSLConfigParams::ktls_policy.store(ktls::Policy{ktls::Mode::ATS, false});
+    CHECK_FALSE(ktls::try_enable_tx(p.server.get(), -1, in, st).on);
+    CHECK(sni_disabled.load() == 0);
+    CHECK(attempts.load() == 0);
+  }
+  CHECK(st.state == ktls::ConnState::State::OFF);
+  CHECK(SSL_get_wbio(p.server.get()) == p.sbio);
+  SSLConfigParams::ktls_policy.store(saved_policy);
+  ktls::stats = saved;
 }
 
 TEST_CASE("kTLS close_notify: an alert record after the data, retried once TCP has room", "[ktls]")
