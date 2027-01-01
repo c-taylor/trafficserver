@@ -72,6 +72,9 @@ const uint32_t HTTP2_HEADER_TABLE_SIZE      = 4096;
 const uint32_t HTTP2_MAX_HEADER_LIST_SIZE   = UINT_MAX;
 const uint32_t HTTP2_MAX_BUFFER_USAGE       = 524288;
 
+// The largest DATA payload sent in one frame, whatever the peer's SETTINGS_MAX_FRAME_SIZE.
+const size_t HTTP2_MAX_DATA_PAYLOAD = HTTP2_MAX_FRAME_SIZE;
+
 // [RFC 7540] 5.3.5 Default Priorities
 // The RFC says weight value is 1 to 256, but the value in TS is between 0 to 255
 // to use uint8_t. So the default weight is 16 minus 1.
@@ -112,6 +115,8 @@ struct Http2StatsBlock {
   Metrics::Counter::AtomicType *max_concurrent_streams_exceeded_in;
   Metrics::Counter::AtomicType *max_concurrent_streams_exceeded_out;
   Metrics::Counter::AtomicType *max_active_streams_exceeded_in;
+  Metrics::Counter::AtomicType *data_by_reference_sessions;
+  Metrics::Counter::AtomicType *data_by_reference_fallback;
   Metrics::Counter::AtomicType *data_frames_in;
   Metrics::Counter::AtomicType *headers_frames_in;
   Metrics::Counter::AtomicType *priority_frames_in;
@@ -471,7 +476,14 @@ public:
   static int64_t  write_buffer_block_size_index;
   static float    write_size_threshold;
   static uint32_t write_time_threshold;
+  static uint32_t write_data_by_reference;
+  static uint32_t write_data_by_reference_min_size;
+  // proxy.config.cache.target_fragment_size, which sizes the by-reference pin cap.
+  static uint32_t cache_target_fragment_size;
   static uint32_t buffer_water_mark;
 
   static void init();
+
+  // The calling thread's share of proxy.process.http2.data_by_reference_pinned_bytes.
+  static Metrics::Gauge::AtomicType *by_reference_pinned_gauge();
 };

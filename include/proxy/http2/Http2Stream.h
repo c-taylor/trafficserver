@@ -94,6 +94,8 @@ public:
 
   // proxy.config.http2.write_time_threshold for this stream's transaction, in milliseconds.
   uint32_t write_time_threshold() const;
+  // proxy.config.http2.write_data_by_reference for this stream's transaction.
+  uint32_t write_data_by_reference() const;
 
   void                  signal_read_event(int event);
   void                  signal_final_read_event(int event);

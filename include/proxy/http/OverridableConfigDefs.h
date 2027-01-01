@@ -262,6 +262,7 @@
   X(CACHE_ENABLE_READ_WHILE_WRITER,                 cache_enable_read_while_writer,             "proxy.config.cache.enable_read_while_writer",                    INT,    GENERIC) \
   X(CACHE_READ_WHILE_WRITER_MAX_RETRIES,            cache_read_while_writer_max_retries,        "proxy.config.cache.read_while_writer.max_retries",               INT,    GENERIC) \
   X(CACHE_READ_WHILE_WRITER_RETRY_DELAY,            cache_read_while_writer_retry_delay,        "proxy.config.cache.read_while_writer_retry.delay",               INT,    GENERIC) \
-  X(HTTP2_WRITE_TIME_THRESHOLD,                     http2_write_time_threshold,                 "proxy.config.http2.write_time_threshold",                        INT,    GENERIC)
+  X(HTTP2_WRITE_TIME_THRESHOLD,                     http2_write_time_threshold,                 "proxy.config.http2.write_time_threshold",                        INT,    GENERIC) \
+  X(HTTP2_WRITE_DATA_BY_REFERENCE,                  http2_write_data_by_reference,              "proxy.config.http2.write_data_by_reference",                     INT,    GENERIC)
 
 // clang-format on
