@@ -2568,6 +2568,13 @@ Http2ConnectionState::send_a_data_frame(Http2Stream *stream, size_t &payload_len
   IOBufferReader *resp_reader = stream->get_data_reader_for_send();
   bool            last_write_vio_payload{false};
 
+  // Stop here rather than let xmit() drop the frame: a dropped frame leaves the
+  // body unconsumed, and send_data_frames() would loop until the window ran out.
+  if (this->_is_closing_on_error) [[unlikely]] {
+    Http2StreamDebug(this->session, stream->get_id(), "not sending DATA: closing on a connection error");
+    return Http2SendDataFrameResult::ERROR;
+  }
+
   SCOPED_MUTEX_LOCK(stream_lock, stream->mutex, this_ethread());
 
   if (!resp_reader) {
@@ -3103,13 +3110,15 @@ Http2ConnectionState::drain_outbound_session(const char *reason)
 }
 
 void
-Http2ConnectionState::_close_connection(Http2ErrorCode error_code)
+Http2ConnectionState::_close_connection(Http2ErrorCode error_code, bool sends_after_shutdown)
 {
   // A draining origin session is half-closed without having sent GOAWAY.
-  if (!this->session->get_half_close_local_flag() || this->_outbound_drain) {
+  if (!this->session->get_half_close_local_flag() || this->_outbound_drain ||
+      (sends_after_shutdown && !this->_is_closing_on_error)) {
     this->send_goaway_frame(this->latest_streamid_in, error_code);
     this->session->set_half_close_local_flag(true);
   }
+  this->_is_closing_on_error = true;
   if (fini_event == nullptr) {
     fini_event = this_ethread()->schedule_imm_local(static_cast<Continuation *>(this), HTTP2_SESSION_EVENT_FINI);
   }

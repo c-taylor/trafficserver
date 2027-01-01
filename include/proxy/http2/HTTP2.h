@@ -395,6 +395,24 @@ http2_max_header_blocks_length(uint32_t max_header_list_size)
   return max_header_list_size > UINT32_MAX / 2 ? UINT32_MAX : max_header_list_size * 2;
 }
 
+/** Whether a frame of @a type may still be written to the connection.
+ *
+ * RFC 9113 section 5.4.1 requires an endpoint that reports a connection error
+ * with GOAWAY to close the connection, so nothing may follow that GOAWAY. A
+ * graceful shutdown GOAWAY puts no limit on the frames that follow it, because
+ * the streams it lets finish still need them.
+ *
+ * @param[in] type The type of the frame to write.
+ * @param[in] is_closing_on_error Whether the connection is closing because of a
+ *   connection error.
+ * @return @c true if the frame may be written.
+ */
+static inline bool
+http2_frame_is_sendable(Http2FrameType type, bool is_closing_on_error)
+{
+  return !is_closing_on_error || type == HTTP2_FRAME_TYPE_GOAWAY;
+}
+
 Http2ErrorCode http2_decode_header_blocks(HTTPHdr *, const uint8_t *, const uint32_t, uint32_t *, HpackHandle &, bool, uint32_t,
                                           uint32_t, bool is_outbound = false);
 

@@ -182,6 +182,7 @@ public:
 
   void send_ping_frame(Http2StreamId id, uint8_t flag, const uint8_t *opaque_data);
   void send_goaway_frame(Http2StreamId id, Http2ErrorCode ec);
+  void close_on_connection_error(Http2ErrorCode error_code);
   void send_window_update_frame(Http2StreamId id, uint32_t size);
 
   /** Stop giving an origin session new streams, and close it once the streams on it finish.
@@ -197,6 +198,7 @@ public:
   void drain_outbound_session(const char *reason);
 
   bool is_state_closed() const;
+  bool is_closing_on_error() const;
   bool is_recursing() const;
   bool is_valid_streamid(Http2StreamId id) const;
 
@@ -322,8 +324,10 @@ private:
    * pending.
    *
    * @param[in] error_code The HTTP/2 error code to send in GOAWAY.
+   * @param[in] sends_after_shutdown Whether to send GOAWAY even when a graceful
+   *   shutdown has already half-closed the session.
    */
-  void _close_connection(Http2ErrorCode error_code);
+  void _close_connection(Http2ErrorCode error_code, bool sends_after_shutdown = false);
 
   Http2FlowControlPolicy _flow_control_policy{
     Http2FlowControlPolicy::STATIC_SESSION_AND_STATIC_STREAM}; ///< Policy at connection initialization.
@@ -460,6 +464,8 @@ private:
   /// The most times a scheduled FINI waits for queued frames, such as a GOAWAY, to be written.
   static constexpr const int FINI_WRITE_WAIT_MAX = 5;
 
+  bool _is_closing_on_error = false;
+
   // NOTE: Id of stream which MUST receive CONTINUATION frame.
   //   - [RFC 7540] 6.2 HEADERS
   //     "A HEADERS frame without the END_HEADERS flag set MUST be followed by a
@@ -578,6 +584,18 @@ inline bool
 Http2ConnectionState::is_state_closed() const
 {
   return session == nullptr || fini_received;
+}
+
+inline bool
+Http2ConnectionState::is_closing_on_error() const
+{
+  return _is_closing_on_error;
+}
+
+inline void
+Http2ConnectionState::close_on_connection_error(Http2ErrorCode error_code)
+{
+  _close_connection(error_code, true);
 }
 
 inline bool
