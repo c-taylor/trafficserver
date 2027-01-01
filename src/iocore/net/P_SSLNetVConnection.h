@@ -52,6 +52,8 @@
 #include "iocore/net/qmux/QMuxConnection.h"
 #endif
 
+#include "ktls/KTLS.h"
+
 #include <netinet/in.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
@@ -429,6 +431,16 @@ private:
   int sent_cert = 0;
 
   int64_t redoWriteSize = 0;
+
+  // ATS-managed kTLS TX.
+  ktls::ConnState _ktls;
+
+  // Move TX to the kernel after the handshake, or leave the connection on BoringSSL.
+  void _ktls_try_enable_tx();
+  // Write path once kTLS TX is live.
+  int64_t _ktls_load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf, int64_t &total_written, int &needs);
+  // close_notify: a kernel control record once kTLS TX is live, else SSL_shutdown().
+  void _send_close_notify();
 
   ReadWriteEventIO async_ep{};
 
