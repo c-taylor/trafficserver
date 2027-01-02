@@ -24,9 +24,11 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "proxy/http2/HTTP2.h"
 #include "iocore/eventsystem/IOBuffer.h"
+#include "records/RecordsConfig.h"
 
 #include "tsutil/PostScript.h"
 
@@ -626,4 +628,44 @@ TEST_CASE("Malformed HTTP/2 fields are rejected before the HTTP/1 re-parse", "[H
       CHECK(is_trailer_rejected_before_reparse(name, value));
     }
   }
+}
+
+TEST_CASE("The write_time_threshold record registers Http2's default", "[HTTP2]")
+{
+  RecordElement const *record = GetRecordElementByName("proxy.config.http2.write_time_threshold");
+  REQUIRE(record != nullptr);
+  // Http2::init() has not run, so Http2::write_time_threshold holds its initializer.
+  CHECK(std::string_view{record->value} == std::to_string(Http2::write_time_threshold));
+}
+
+namespace
+{
+constexpr bool TIMER_ARMED    = true;  ///< A flush timer is armed.
+constexpr bool TIMER_IDLE     = false; ///< No flush timer is armed, or it was canceled.
+constexpr bool REPLACES_ARMED = true;  ///< The new deadline is armed in place of any armed one.
+constexpr bool KEEPS_ARMED    = false; ///< The armed deadline stays.
+
+struct FlushDeadlineCase {
+  char const *description; ///< What the case exercises.
+  bool        is_armed;    ///< Whether a flush timer is armed.
+  ink_hrtime  offset;      ///< The new deadline less the armed one.
+  bool        replaces;    ///< Whether the new deadline replaces the armed one.
+};
+} // namespace
+
+TEST_CASE("The flush timer deadline never moves later", "[HTTP2]")
+{
+  constexpr ink_hrtime ARMED_DEADLINE = HRTIME_MSECONDS(100);
+  constexpr ink_hrtime STEP           = HRTIME_MSECONDS(1);
+
+  auto const test = GENERATE(values<FlushDeadlineCase>({
+    {"earlier replaces the armed deadline",      TIMER_ARMED, -STEP, REPLACES_ARMED},
+    {"later keeps the armed deadline",           TIMER_ARMED, STEP,  KEEPS_ARMED   },
+    {"equal keeps the armed deadline",           TIMER_ARMED, 0,     KEEPS_ARMED   },
+    {"after a cancel, a later deadline arms",    TIMER_IDLE,  STEP,  REPLACES_ARMED},
+    {"after a cancel, an earlier deadline arms", TIMER_IDLE,  -STEP, REPLACES_ARMED},
+  }));
+  CAPTURE(test.description, test.is_armed, test.offset);
+
+  CHECK(http2_flush_deadline_replaces(test.is_armed, ARMED_DEADLINE, ARMED_DEADLINE + test.offset) == test.replaces);
 }

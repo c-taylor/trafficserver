@@ -320,7 +320,7 @@ def run(args: argparse.Namespace) -> int:
         origin.join()
 
     print(f'body={body!r}')
-    # The retransmit timer would flush the DATA too, but only after the long
+    # The flush timer would flush the DATA too, but only after the long
     # write_time_threshold. A close that soon proves the timer did not.
     if close_delay > args.max_close_delay:
         print(f'FAIL: ATS took {close_delay:.2f}s to close after the PING', file=sys.stderr)
