@@ -33,6 +33,7 @@
 #include "tscore/ink_assert.h"
 #include "tsutil/DbgCtl.h"
 
+#include <algorithm>
 #include <numeric>
 
 #define REMEMBER(e, r)                                    \
@@ -742,6 +743,14 @@ bool
 Http2Stream::is_tunneling() const
 {
   return _is_tunneling;
+}
+
+uint32_t
+Http2Stream::write_time_threshold() const
+{
+  // The transaction's value, which conf_remap or a plugin may override; the record's once HttpSM is gone.
+  MgmtInt const ms = _sm != nullptr ? _sm->t_state.txn_conf->http2_write_time_threshold : Http2::write_time_threshold;
+  return static_cast<uint32_t>(std::clamp<MgmtInt>(ms, 0, UINT32_MAX));
 }
 
 /* Replace existing event only if the new event is different than the inprogress event */

@@ -527,7 +527,7 @@ uint32_t Http2::header_table_size_limit            = 65536;
 uint32_t Http2::write_buffer_block_size            = 262144;
 int64_t  Http2::write_buffer_block_size_index      = BUFFER_SIZE_INDEX_256K;
 float    Http2::write_size_threshold               = 0.5;
-uint32_t Http2::write_time_threshold               = 100;
+uint32_t Http2::write_time_threshold               = 40;
 uint32_t Http2::buffer_water_mark                  = 0;
 
 void

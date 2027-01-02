@@ -217,7 +217,7 @@ Http2ClientSession::main_event_handler(int event, void *edata)
   case VC_EVENT_WRITE_READY:
   case VC_EVENT_WRITE_COMPLETE:
     this->connection_state.restart_streams();
-    if ((ink_get_hrtime() >= this->_write_buffer_last_flush + HRTIME_MSECONDS(this->_write_time_threshold))) {
+    if ((ink_get_hrtime() >= this->_write_buffer_last_flush + HRTIME_MSECONDS(Http2::write_time_threshold))) {
       this->flush();
     }
     retval = 0;
