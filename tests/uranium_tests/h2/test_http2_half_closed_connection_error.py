@@ -22,7 +22,7 @@ import pytest
 from tools.uranium.services import ATS, ATSFactory, CommandResult, ProcessService, ServiceFactory, wait_for_file_lines
 
 TEST_DIRECTORY = Path(__file__).parent
-# Long enough that the retransmit timer cannot write a DATA frame queued
+# Long enough that the flush timer cannot write a DATA frame queued
 # without a flush before the session closes. The client fails if the close
 # takes more than 2 s after the error.
 WRITE_TIME_THRESHOLD_MS = 10000
